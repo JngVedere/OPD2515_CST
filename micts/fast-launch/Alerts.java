@@ -13,18 +13,20 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 
 /**
- * Device-log access, boot accessibility recovery, and update notifications. The recovery and log notices can also
+ * Device-log access, accessibility connection/recovery, and update notifications. The recovery and log notices can also
  * be posted as Live Updates when the user opts in.
  * The update check is a periodic system job (24 h), scheduled only while that alert is on, and guarded so it runs at most
  * once per StatusPolicy.UPDATE_INTERVAL. Device (ColorOS 17): an unlock broadcast to the service was skipped
  * ("oplus skip sp"), so it could not carry the check.
  */
 final class Alerts {
-    static final String LOG = "alert_log", UPDATE = "alert_update";
+    static final String LOG = "alert_log", UPDATE = "alert_update", ACCESSIBILITY = "alert_accessibility";
     /**
      * Opt-in: show the log and boot accessibility notices as Live Updates in the ColorOS camera capsule.
      * Device (ColorOS 17): promotion also needs the per-app "라이브 알림에 라이브 업데이트 표시" switch, off by default
@@ -42,7 +44,8 @@ final class Alerts {
 
     private static SharedPreferences prefs(Context context) { return context.getSharedPreferences("bar", Context.MODE_PRIVATE); }
 
-    static boolean wanted(Context context, String key) { return prefs(context).getBoolean(key, false); }
+    // Accessibility recovery notices were already enabled before this preference existed.
+    static boolean wanted(Context context, String key) { return prefs(context).getBoolean(key, ACCESSIBILITY.equals(key)); }
 
     /**
      * Device-log access missing: posted only when the user turned this notification on. approve: the tap opens the same
@@ -67,12 +70,30 @@ final class Alerts {
     }
 
     static void accessibilityMissing(Context context) {
-        post(context, BOOT_ACCESS, "boot_accessibility", "재부팅 후 접근성", "접근성을 다시 연결해주세요",
+        if (!wanted(context, ACCESSIBILITY)) return;
+        post(context, BOOT_ACCESS, "boot_accessibility", "접근성 연결", "접근성을 다시 연결해주세요",
             "눌러서 다운로드한 앱 → OpdCTS를 확인해주세요.", wanted(context, ISLAND),
             new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "접근성 복구", 0);
     }
 
+    private static final Handler accessibilityHandler = new Handler(Looper.getMainLooper());
+    private static Runnable accessibilityCheck;
+
+    /** Let a brief system rebind finish before announcing a lost connection. Uses application context after unbind. */
+    static void accessibilityDisconnected(Context context) {
+        if (accessibilityCheck != null || !wanted(context, ACCESSIBILITY)) return;
+        Context app = context.getApplicationContext();
+        accessibilityCheck = () -> {
+            accessibilityCheck = null;
+            if (!BarService.accessibilityBound() && !BarService.overlayMode(app)
+                    && (BarService.enabled(app) || BarService.logsWanted(app))) accessibilityMissing(app);
+        };
+        accessibilityHandler.postDelayed(accessibilityCheck, 3_000);
+    }
+
     static void accessibilityRestored(Context context) {
+        if (accessibilityCheck != null) accessibilityHandler.removeCallbacks(accessibilityCheck);
+        accessibilityCheck = null;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.cancel(BOOT_ACCESS);
     }

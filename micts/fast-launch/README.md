@@ -50,7 +50,7 @@ Android의 `LogcatManagerService`는 새 로그 연결을 요청한 UID가 TOP�
 
 ## 권한과 복원
 
-요청 권한은 `RECEIVE_BOOT_COMPLETED`, `WRITE_SECURE_SETTINGS`, `READ_LOGS` 세 개입니다. `Build.ps1`은 이 목록 밖의 권한과 READ_LOGS 누락, 런처 아이콘을 거부합니다. 보안 설정 쓰기와 READ_LOGS는 앱이 스스로 부여할 수 없으며 최초 한 번 ADB로 부여합니다. READ_LOGS 부여는 유지되지만 각 새 로그 연결에는 Android의 사용자 확인이 필요합니다.
+요청 권한은 `AndroidManifest.xml`의 13개입니다: `RECEIVE_BOOT_COMPLETED`, `WRITE_SECURE_SETTINGS`, `READ_LOGS`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `SYSTEM_ALERT_WINDOW`(전체화면 화면 회전 설정, 접근성 없이 실행·실험적), `INTERNET`·`REQUEST_INSTALL_PACKAGES`(업데이트), `POST_NOTIFICATIONS`·`POST_PROMOTED_NOTIFICATIONS`(알림), `QUERY_ALL_PACKAGES`·ColorOS `GET_INSTALLED_APPS`(앱 목록), Shizuku `API_V23`(Shizuku 연동), ColorOS `oplus.permission.settings.LAUNCH_FOR_EXPORT`(개선 서비스 설정 열기, 일반 권한). `Build.ps1`은 이 목록 밖의 권한과 READ_LOGS 누락을 거부하고, 런처 항목은 앱 서랍 별칭(`.DrawerLaunch`) 하나만 허용합니다. 보안 설정 쓰기와 READ_LOGS는 앱이 스스로 부여할 수 없으며 최초 한 번 ADB로 부여합니다. READ_LOGS 부여는 유지되지만 각 새 로그 연결에는 Android의 사용자 확인이 필요합니다.
 
 영역은 실제 터치 창이 붙은 뒤 OEM 호출 값을 0으로, 기본 바는 로그 연결이 시스템 UID 항목을 받은 뒤 1로 설정합니다. 첫 원래 값을 모드 전환 중에도 보존하고 끄기·접근성 해제 시 복원을 시도합니다. 부팅 복구는 이전 자기 승인·사용·복구 옵션·권한·같은 부팅·부팅 전 승인 목록을 확인하고 부팅 직후 약 5초만 동작합니다. ColorOS 전체 보호·절전 설정·다른 패키지는 바꾸지 않습니다.
 

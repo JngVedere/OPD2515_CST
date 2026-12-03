@@ -6,6 +6,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
@@ -61,8 +62,12 @@ public final class BarService extends AccessibilityService {
      * waits until CTS_GUARD after a request instead of cutting the session that just opened (main thread only).
      */
     private static final long KILL_SETTLE = 400, CTS_KILL_WINDOW = 1000, CTS_GUARD = 1500, BUSY_RETRY = 120;
+    /** Power press waiting for a running rebind: at most this many BUSY_RETRY waits (~1 s, inside POWER_LAUNCH_AGE). */
+    private static final int POWER_BUSY_WAITS = 8;
     private long googleKilledAt = Long.MIN_VALUE / 2, ctsAt = Long.MIN_VALUE / 2;
-    private boolean ctsRetryArmed, ctsTwice;
+    private boolean ctsRetryArmed;
+    /** The target preference of the Circle to Search request that may be retried after a Google kill. */
+    private String ctsPref = MainActivity.TARGET_COMPONENT;
     private String ctsRecord;
     private long ctsAttempt;
     /** Newest attempt per pathway only (StatusPolicy records); main thread only. */
@@ -112,7 +117,7 @@ public final class BarService extends AccessibilityService {
     static boolean nativeMode(Context context) { return NATIVE.equals(prefs(context).getString(MODE, TOUCH)); }
 
     /**
-     * Experimental (설정 → 고급 → 실험적 기능), off by default: this service runs as a plain started service with the
+     * Experimental (도구 → 실험적 기능), off by default: this service runs as a plain started service with the
      * "다른 앱 위에 표시" permission instead of being bound by accessibility. Device-tested trade-offs: nothing restarts it
      * after a kill, an app overlay cannot cover the 3-button bar, and the power double press (screen off) is unavailable.
      */
@@ -127,18 +132,21 @@ public final class BarService extends AccessibilityService {
     /** Overlay mode: windows added without the accessibility window token. */
     private WindowManager appWindows;
     /**
-     * 고급 → 실험적 기능 → 호환성 개선, both off by default.
+     * 도구 → 호환성 개선 (moved out of 실험적 기능), off by default.
      * TOUCH_APPS_ON: in the ColorOS-bar mode, the touch area replaces the bar while one of TOUCH_APPS is in front (device:
      * game mode freezes this app, so the log trigger stops in games). The app switch comes from the same system log
      * session (LogTrigger.foreground), never from accessibility events; without an active session the bar mode stays.
-     * FAST_RECOVER: the approval prompt opens right after a lost session (recoverPrompt).
+     * (빠른 복구, the prompt right after a lost session, was removed at the user's request: on device the session was only
+     * ever lost with the process itself, where the notice and the unlock prompt already cover it.)
      */
-    static final String TOUCH_APPS_ON = "touch_apps_on", TOUCH_APPS = "touch_apps", FAST_RECOVER = "log_fast_recover";
+    static final String TOUCH_APPS_ON = "touch_apps_on", TOUCH_APPS = "touch_apps";
     static boolean touchAppsOn(Context context) { return prefs(context).getBoolean(TOUCH_APPS_ON, false); }
     static java.util.Set<String> touchApps(Context context) {
         return new java.util.HashSet<>(prefs(context).getStringSet(TOUCH_APPS, java.util.Collections.emptySet()));
     }
-    static boolean fastRecover(Context context) { return prefs(context).getBoolean(FAST_RECOVER, false); }
+    /** 도구 → 호환성 개선: 하단 영역 인식 also acts on the system's bar long press seen in the device log (barGesture). */
+    static final String TOUCH_BAR_LOG = "touch_bar_log";
+    static boolean touchBarLog(Context context) { return prefs(context).getBoolean(TOUCH_BAR_LOG, false); }
     /** Main thread: a selected app is in front, so the touch area stands in for the ColorOS bar. */
     private boolean touchApp;
     /** The bar is read from the log right now (ColorOS-bar mode and no selected app in front). */
@@ -164,25 +172,51 @@ public final class BarService extends AccessibilityService {
      */
     static final String POWER_LOCKED = "power_locked_assist";
     static boolean lockedAssist(Context context) { return prefs(context).getBoolean(POWER_LOCKED, false); }
+    static boolean powerLockedAssist(Context context) { return GoogleAction.locked(target(context, POWER_TARGET)); }
     static void setLockedAssist(Context context, boolean on) {
         prefs(context).edit().putBoolean(POWER_LOCKED, on).apply();
+        if (GoogleAction.gemini(target(context, POWER_TARGET))) {
+            String selected = on ? GoogleAction.GEMINI_LOCKED : GoogleAction.GEMINI_UNLOCKED;
+            prefs(context).edit().putString(POWER_TARGET, selected).putString(POWER_TARGET_LABEL, GoogleAction.label(selected)).apply();
+        }
         BarService service = instance;
         if (service != null) service.powerRequest++; // Any change cancels a request made under the old policy.
         refreshConfiguration();
     }
 
-    /**
-     * Opt-in power double press (PowerButton), off by default. Target: absent = nothing (the power key is then left to
-     * the system), "" = circle to search, else a launcher component.
-     */
+    /** Retired experimental feature: keep its keys only to recover older installations. */
     static final String POWER_DOUBLE = "power_double", POWER_DOUBLE_TARGET = "power_double_target", POWER_DOUBLE_LABEL = "power_double_label";
     private static final String DOUBLE_INPUT = "전원 버튼 두 번 누르기 (기기 로그)";
-    static boolean doublePress(Context context) { return prefs(context).getBoolean(POWER_DOUBLE, false); }
+    static boolean doublePress(Context context) { return false; }
     static boolean doubleTarget(Context context) { return prefs(context).contains(POWER_DOUBLE_TARGET); }
     static boolean doubleWanted(Context context) { return doublePress(context) && doubleTarget(context); }
+
+    /** What the power long press opens (user request: 길게 눌러 앱 열기); absent = Gemini Assistant. */
+    static final String POWER_TARGET = "power_target", POWER_TARGET_LABEL = "power_target_label";
+    /**
+     * 두 번 눌러 앱 열기 (user request): ColorOS's own double press, sent to the Power Bridge app and handed here by
+     * PowerDoubleActivity, so no device log. BRIDGE_DOUBLE mirrors the bridge's quick-start flag (the real switch, re-read
+     * whenever the settings screen opens); BRIDGE_TARGET absent = Google 검색.
+     */
+    static final String BRIDGE_DOUBLE = "bridge_double", BRIDGE_TARGET = "bridge_target", BRIDGE_TARGET_LABEL = "bridge_target_label";
+    static boolean bridgeDouble(Context context) { return prefs(context).getBoolean(BRIDGE_DOUBLE, false); }
+
+    /** The effective target in pref: "" = Circle to Search, a component, or a GoogleAction key (defaults per trigger). */
+    static String target(Context context, String pref) {
+        // Defaults (user request): long press Gemini Assistant, double press Google 검색, bottom area Circle to Search.
+        String fallback = POWER_TARGET.equals(pref) ? GoogleAction.GEMINI : BRIDGE_TARGET.equals(pref) ? GoogleAction.SEARCH : "";
+        return GoogleAction.resolve(prefs(context).getString(pref, fallback), lockedAssist(context));
+    }
     static void setDoublePress(Context context, boolean on) {
         prefs(context).edit().putBoolean(POWER_DOUBLE, on).apply();
         refreshConfiguration();
+    }
+
+    /** Explicit recovery keeps PowerButton's journal until both system settings have been restored. */
+    static boolean restoreLegacyDouble(Context context) {
+        prefs(context).edit().remove(POWER_DOUBLE).remove(POWER_DOUBLE_TARGET).remove(POWER_DOUBLE_LABEL).apply();
+        refreshConfiguration();
+        return PowerButton.restore(context);
     }
 
     /**
@@ -195,11 +229,16 @@ public final class BarService extends AccessibilityService {
     static boolean logsPermitted(Context context) {
         return context.checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED;
     }
-    static boolean logsWanted(Context context) { return power(context) || doubleWanted(context) || (enabled(context) && nativeMode(context)); }
+    static boolean logsWanted(Context context) {
+        return power(context) || doubleWanted(context) || (enabled(context) && (nativeMode(context) || touchBarLog(context)))
+            || !prefs(context).getStringSet(ROTATION_APPS, java.util.Collections.emptySet()).isEmpty();
+    }
     static int logState() { BarService service = instance; return service == null ? LogSession.OFF : service.logs.state(); }
     static boolean serviceRunning() { return instance != null; }
 
     static void bridgeShowing(boolean showing) { bridgeSince = showing ? SystemClock.elapsedRealtime() : 0; }
+    /** The device-log approval bridge is up (SetupActivity holds its own first-run prompts meanwhile). */
+    static boolean approvalShowing() { return bridgeShowing(); }
     private static boolean bridgeShowing() {
         long since = bridgeSince;
         return since != 0 && SystemClock.elapsedRealtime() - since < BRIDGE_LIFETIME;
@@ -306,7 +345,18 @@ public final class BarService extends AccessibilityService {
     }
 
     static boolean enabled(Context context) {
-        return prefs(context).getBoolean("enabled", false);
+        SharedPreferences preferences = prefs(context);
+        if (preferences.contains("enabled")) return preferences.getBoolean("enabled", false);
+        if (!preferences.contains("enabled_default")) {
+            boolean fresh = false;
+            try {
+                PackageInfo install = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+                fresh = install.firstInstallTime == install.lastUpdateTime;
+            } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) { }
+            // Remember the initial default across updates without marking Shizuku's first setup as completed.
+            preferences.edit().putBoolean("enabled_default", fresh).apply();
+        }
+        return preferences.getBoolean("enabled", preferences.getBoolean("enabled_default", false));
     }
 
     static void start(Context context) {
@@ -316,7 +366,7 @@ public final class BarService extends AccessibilityService {
 
     static void stop(Context context) {
         prefs(context).edit().putBoolean("enabled", false).apply();
-        BootRecovery.stop(context);
+        BootRecovery.serviceChanged();
         running = false;
         if (instance != null) { instance.cancelPending(); instance.detach(); instance.configure(); }
         if (!BarGesture.restore(context)) android.widget.Toast.makeText(context,
@@ -394,9 +444,25 @@ public final class BarService extends AccessibilityService {
 
     static boolean accessibilityBound() { return instance != null && instance.bound; }
 
+    /**
+     * One press never launches twice through the touch area and the bar-log fallback (touchBarLog). Log first (ColorOS
+     * held the touch): the area skips a press whose down came before the log fired (review: a fixed 1.5 s window let a
+     * 3 s hold, replayed on release, launch again). Area first (touches reached the area live): the log line, ~0.8 s
+     * into the same hold, is skipped within AREA_LOG_GAP; the system holds the touch, so that side has no press time.
+     */
+    private long areaFiredAt = Long.MIN_VALUE / 2, logFiredUptime = Long.MIN_VALUE / 2;
+    /** uptimeMillis of the current press's ACTION_DOWN (a replayed press keeps its real down time). */
+    private long pressDown;
+    private static final long AREA_LOG_GAP = 1000;
+
     private final Runnable longPress = () -> {
         if (holdFired || moved || target == null || nativeNow()) return;
         holdFired = true;
+        if (logFiredUptime >= pressDown) {
+            Log.i("PadBar", "touch area skipped: bar log fired during this press");
+            return;
+        }
+        areaFiredAt = SystemClock.elapsedRealtime();
         if (!maySearch()) { attemptBegin(this, LAST_BAR, StatusPolicy.CANCELLED, barInput(), searchBlocked()); return; }
         target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         launchSearch();
@@ -440,9 +506,24 @@ public final class BarService extends AccessibilityService {
             getSystemService(KeyguardManager.class).isKeyguardLocked(), lockedAllowed, logs.state() == LogSession.ACTIVE, age);
     }
 
-    private void barGesture() {
-        if (nativeMode(this) && maySearch() && logs.state() == LogSession.ACTIVE) launchSearch();
-        else {
+    /** home: the 3-button Home long press (LogTrigger.HOME); the 하단 영역 인식 fallback below covers the bar only. */
+    private void barGesture(boolean home) {
+        // 도구 → 호환성 개선 (user request): in 하단 영역 인식, also the system's own bar long press from the device log.
+        // Device (2026-11-29, gesture navigation with the taskbar on): ColorOS holds every touch on the bar (input consumer
+        // TYPE_CUI); after ~0.8 s it takes the long press itself (this log line), so the area never sees the touch, and a
+        // shorter press reaches the area only on release. Either path is skipped when the other fired just now.
+        boolean touchFallback = !nativeMode(this) && touchBarLog(this) && !home;
+        if (touchFallback && SystemClock.elapsedRealtime() - areaFiredAt < AREA_LOG_GAP) {
+            Log.i("PadBar", "bar log skipped: touch area fired");
+            return;
+        }
+        if ((nativeMode(this) || touchFallback) && maySearch() && logs.state() == LogSession.ACTIVE) {
+            if (touchFallback) {
+                logFiredUptime = SystemClock.uptimeMillis(); // the replayed release of this press must not fire the area again
+                launchTarget(LAST_BAR, attemptBegin(this, LAST_BAR, StatusPolicy.PENDING,
+                    "하단 바 길게 누르기 (기기 로그 · 호환성 개선)", "입력 인식 · 실행 화면 시작 요청"), MainActivity.TARGET_COMPONENT);
+            } else launchSearch();
+        } else {
             Log.i("PadBar", "bar dispatch skipped " + dispatchState());
             if (nativeMode(this) && enabled(this)) attemptBegin(this, LAST_BAR, StatusPolicy.CANCELLED, barInput(), searchBlocked());
         }
@@ -450,7 +531,7 @@ public final class BarService extends AccessibilityService {
 
     private void powerGesture() {
         // Snapshot at the press: switching the option on later never widens this request to a locked screen.
-        boolean lockedAllowed = lockedAssist(this);
+        boolean lockedAllowed = powerLockedAssist(this);
         if (!powerAllowed(lockedAllowed, 0)) {
             Log.i("PadPower", "power dispatch skipped " + dispatchState());
             if (power(this)) attemptBegin(this, LAST_POWER, StatusPolicy.CANCELLED, POWER_INPUT, powerBlocked(lockedAllowed, 0));
@@ -458,15 +539,27 @@ public final class BarService extends AccessibilityService {
         }
         // The in-flight attempt keeps its record; this duplicate press is only logged.
         if (powerPending) { Log.i("PadPower", "power dispatch skipped rebind-pending"); return; }
+        // Another chosen target (user request: 길게 눌러 앱 열기): no rebind, the shared launch path, and only on an
+        // unlocked screen (the locked-screen option covers Gemini Assistant alone).
+        if (!GoogleAction.gemini(target(this, POWER_TARGET))) {
+            if (!powerAllowed(false, 0)) { // the shared gate with the locked-screen option off: unlocked screen only
+                attemptBegin(this, LAST_POWER, StatusPolicy.CANCELLED, POWER_INPUT, "화면 꺼짐 또는 잠금 상태 · 선택한 기능은 잠금 해제 후에만 실행");
+                return;
+            }
+            launchTarget(LAST_POWER, attemptBegin(this, LAST_POWER, StatusPolicy.PENDING, POWER_INPUT, "입력 인식 · 실행 화면 시작 요청"), POWER_TARGET);
+            return;
+        }
         // Every accepted press rebinds the selected Google service first (it can go unresponsive after long idle).
         powerPending = true;
         long request = ++powerRequest, since = SystemClock.elapsedRealtime();
+        googleTouchedAt = since; // this press rebinds Google: no idle warm-up needed soon after
         powerAttempt = attemptBegin(this, LAST_POWER, StatusPolicy.PENDING, POWER_INPUT, "입력 인식 · Google 음성 연결 다시 시작 중");
         Context app = getApplicationContext();
         Log.i("PadPower", "power dispatch -> rebind request=" + request);
         try {
             new Thread(() -> {
                 int rebind;
+                waitForRunningRebind();
                 try { rebind = VoiceRepair.prepare(app); }
                 catch (RuntimeException unexpected) { rebind = VoiceRepair.ERROR; }
                 int result = rebind;
@@ -480,13 +573,24 @@ public final class BarService extends AccessibilityService {
         }
     }
 
+    /**
+     * Worker thread. A warm-up rebind may be running (short: VoiceRepair.UNBOUND_MS); the press waits for it instead of
+     * failing with BUSY (review: the idle warm-up at screen on made that likely right after waking the tablet).
+     */
+    private static void waitForRunningRebind() {
+        for (int waits = 0; VoiceRepair.busy() && waits < POWER_BUSY_WAITS; waits++) {
+            try { Thread.sleep(BUSY_RETRY); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+        }
+    }
+
     /** Runs after the exact selection is restored and settled; drops the request if anything changed meanwhile. */
     private void finishPower(long request, long since, int rebind, boolean lockedSnapshot) {
         powerPending = false;
         long age = SystemClock.elapsedRealtime() - since;
         String rebound = VoiceRepair.describe(rebind);
-        boolean lockedAllowed = lockedSnapshot && lockedAssist(this);
-        if (instance != this || request != powerRequest || !powerAllowed(lockedAllowed, age)) {
+        boolean lockedAllowed = lockedSnapshot && powerLockedAssist(this);
+        if (instance != this || request != powerRequest || !GoogleAction.gemini(target(this, POWER_TARGET)) || !powerAllowed(lockedAllowed, age)) {
             Log.i("PadPower", "power launch dropped request=" + request + " age=" + age + "ms current=" + (request == powerRequest)
                 + " instance=" + (instance == this) + " " + dispatchState());
             String reason = instance != this ? "접근성 서비스 종료" : powerBlocked(lockedAllowed, age);
@@ -514,8 +618,24 @@ public final class BarService extends AccessibilityService {
      * gate with the locked-screen option (snapshot at the tap, rechecked).
      */
     static void tileAssistant(Context context) {
+        tileAssistant(context, null);
+    }
+
+    /** Null belongs to the independent quick-settings tile; selected targets follow their own trigger switch. */
+    static boolean pathwayEnabled(Context context, String pref) {
+        if (pref == null) return true;
+        if (POWER_TARGET.equals(pref)) return power(context);
+        if (BRIDGE_TARGET.equals(pref)) return bridgeDouble(context);
+        if (POWER_DOUBLE_TARGET.equals(pref)) return doubleWanted(context);
+        return MainActivity.TARGET_COMPONENT.equals(pref) && enabled(context);
+    }
+
+    /** A selected Gemini variant keeps its own lock policy through the asynchronous rebind. Null is the fixed tile. */
+    static void tileAssistant(Context context, String pref) {
         Context app = context.getApplicationContext();
-        boolean lockedSnapshot = lockedAssist(app);
+        if (!pathwayEnabled(app, pref)) return;
+        String selected = pref == null ? null : target(app, pref);
+        boolean lockedSnapshot = pref == null ? lockedAssist(app) : GoogleAction.locked(selected);
         Handler main = new Handler(Looper.getMainLooper());
         try {
             new Thread(() -> {
@@ -524,7 +644,10 @@ public final class BarService extends AccessibilityService {
                 catch (RuntimeException unexpected) { rebind = VoiceRepair.ERROR; }
                 int result = rebind;
                 main.post(() -> {
-                    boolean started = VoiceRepair.ready(result) && GeminiSession.launch(app, lockedSnapshot && lockedAssist(app));
+                    boolean sameTarget = pref == null || selected.equals(target(app, pref));
+                    if (!sameTarget || !pathwayEnabled(app, pref)) return;
+                    boolean lockedNow = pref == null ? lockedAssist(app) : GoogleAction.locked(target(app, pref));
+                    boolean started = sameTarget && VoiceRepair.ready(result) && GeminiSession.launch(app, lockedSnapshot && lockedNow);
                     Log.i("PadTile", "assistant tile rebind=" + result + " started=" + started);
                     if (!started) android.widget.Toast.makeText(app, "Gemini Assistant를 열지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show();
                 });
@@ -535,18 +658,29 @@ public final class BarService extends AccessibilityService {
     }
 
     private void launchSearch() {
-        launchTarget(LAST_BAR, attemptBegin(this, LAST_BAR, StatusPolicy.PENDING, barInput(), "입력 인식 · 실행 화면 시작 요청"), false);
+        launchTarget(LAST_BAR, attemptBegin(this, LAST_BAR, StatusPolicy.PENDING, barInput(), "입력 인식 · 실행 화면 시작 요청"), MainActivity.TARGET_COMPONENT);
     }
 
     /**
      * Circle to Search target: the direct system call from this running service (no activity hop). Any other target, or a
      * refused direct call (MiCTS fallback), goes through MainActivity.
      */
-    private void launchTarget(String record, long attempt, boolean twice) { launchTarget(record, attempt, twice, 0); }
+    private void launchTarget(String record, long attempt, String pref) { launchTarget(record, attempt, pref, 0); }
 
     /** waits: how often this request already waited; the kill settle applies to the first try, a running rebind up to 3 times. */
-    private void launchTarget(String record, long attempt, boolean twice, int waits) {
-        boolean cts = MainActivity.cts(prefs(this).getString(twice ? POWER_DOUBLE_TARGET : MainActivity.TARGET_COMPONENT, ""));
+    private void launchTarget(String record, long attempt, String pref, int waits) {
+        if (!pathwayEnabled(this, pref)) {
+            attemptUpdate(this, record, attempt, StatusPolicy.CANCELLED, "기능이 꺼져 실행 취소");
+            return;
+        }
+        String selected = target(this, pref);
+        // Gemini Assistant (user request: a choice for every trigger): the tile's path, rebind then the voice session.
+        if (GoogleAction.gemini(selected)) {
+            tileAssistant(this, pref);
+            attemptUpdate(this, record, attempt, StatusPolicy.HANDED_OFF, "Gemini 요청 전달 중 · Gemini Assistant 창 표시는 확인하지 않음");
+            return;
+        }
+        boolean cts = MainActivity.cts(selected);
         if (cts && waits < 3) {
             long settle = waits == 0 ? googleKilledAt + KILL_SETTLE - SystemClock.elapsedRealtime() : 0;
             long wait = Math.max(settle, VoiceRepair.busy() ? BUSY_RETRY : 0);
@@ -559,19 +693,20 @@ public final class BarService extends AccessibilityService {
                         attemptUpdate(this, record, attempt, StatusPolicy.CANCELLED, "대기 중 화면이 꺼지거나 잠겨 실행 취소");
                         return;
                     }
-                    launchTarget(record, attempt, twice, waits + 1);
+                    launchTarget(record, attempt, pref, waits + 1);
                 }, wait);
                 return;
             }
         }
         if (cts && CtsSession.open(this)) {
             ctsAt = SystemClock.elapsedRealtime();
-            ctsRetryArmed = true; ctsRecord = record; ctsAttempt = attempt; ctsTwice = twice;
+            ctsRetryArmed = true; ctsRecord = record; ctsAttempt = attempt; ctsPref = pref;
             attemptUpdate(this, record, attempt, StatusPolicy.ACCEPTED, MainActivity.CTS_ACCEPTED);
             return;
         }
         try {
-            startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.ATTEMPT, attempt).putExtra(MainActivity.DOUBLE, twice)
+            startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.ATTEMPT, attempt)
+                .putExtra(MainActivity.DOUBLE, POWER_DOUBLE_TARGET.equals(pref)).putExtra(MainActivity.TARGET_PREF, pref)
                 .putExtra(MainActivity.DIRECT_TRIED, cts).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
         } catch (RuntimeException error) {
             Log.e("PadBar", "Search launch failed", error);
@@ -610,27 +745,6 @@ public final class BarService extends AccessibilityService {
     private final Runnable autoRetry = () -> maybeAutoPrompt(true);
     private static final long LOG_CHECK_DELAY = 15_000, RETRY_NOTICE_GAP = 2_000;
 
-    /**
-     * A working session was lost (device: ColorOS game mode froze this app, logd dropped the frozen reader, and the drop
-     * showed only at the unfreeze, i.e. when the game was left). On an unlocked screen the approval prompt opens right
-     * away instead of waiting for the next unlock; the user still answers it. Own per-boot budget, apart from LOG_AUTO.
-     */
-    private static final String LOG_RECOVER = "log_recover";
-    private static final int RECOVER_MAX = 5;
-    private static final long RECOVER_DELAY = 1_500;
-    private final Runnable recoverPrompt = () -> {
-        SharedPreferences bar = prefs(this);
-        int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
-        int used = bar.getInt(LOG_RECOVER + boot, 0);
-        if (instance != this || logs.state() != LogSession.OFF || !logsWanted(this) || !logsPermitted(this) || bridgeShowing()
-                || used >= RECOVER_MAX || !unlockedScreen()) {
-            Log.i("PadLog", "recover prompt skipped: state=" + logs.state() + " used=" + used);
-            return;
-        }
-        bar.edit().putInt(LOG_RECOVER + boot, used + 1).apply();
-        Log.i("PadLog", "session lost: recover prompt " + (used + 1) + "/" + RECOVER_MAX);
-        launchBridge(this);
-    };
 
     private final LogSession.Listener logEvents = new LogSession.Listener() {
         @Override public void stateChanged(boolean declined) {
@@ -654,12 +768,11 @@ public final class BarService extends AccessibilityService {
             }
             else if (logsWanted(BarService.this) && logWasActive && state == LogSession.OFF) {
                 bar.edit().putLong(LOG_LOST_AT, System.currentTimeMillis()).apply(); // 최근 실행 기록 diagnosis line
-                Alerts.logMissing(BarService.this, true, "기기 로그 연결이 끊겼습니다", "ColorOS 기본 바·전원 버튼 실행이 멈췄습니다. 눌러서 다시 승인해주세요.");
-                handler.removeCallbacks(recoverPrompt);
-                if (fastRecover(BarService.this)) handler.postDelayed(recoverPrompt, RECOVER_DELAY);
+                Alerts.logMissing(BarService.this, true, "기기 로그 연결이 끊겼습니다", "기기 로그를 쓰는 기능이 멈췄습니다. 눌러서 다시 승인해주세요.");
             }
             // App switches arrive only through the session: without it, nothing would take the touch area away again.
             if (state != LogSession.ACTIVE) touchApp = false;
+            if (state != LogSession.ACTIVE && appRotation != ROTATION_DEFAULT) { appRotation = ROTATION_DEFAULT; rotate(); }
             logWasActive = state == LogSession.ACTIVE;
             notifyState();
         }
@@ -670,13 +783,25 @@ public final class BarService extends AccessibilityService {
             Log.i("PadBar", "selected app in front=" + want);
             configure();
         }
+        /** The full-screen app showed the status bar again itself: a real exit, no FULL_SCREEN_GRACE (user request). */
+        @Override public void fullScreenExit() { endFullScreen("exit"); }
+        @Override public void rotation(int mode) {
+            handler.removeCallbacks(appLeft); // the app came back in time: nothing turned
+            if (mode == appRotation) return;
+            Log.i("PadBar", "app rotation mode=" + mode);
+            // Device: a taskbar swipe brings the home screen to the front for about a second; leaving an app whose
+            // rotation is forced waits FULL_SCREEN_GRACE like a brief status bar does (user request).
+            if (mode == ROTATION_DEFAULT && forcedMode != ROTATION_DEFAULT) { handler.postDelayed(appLeft, FULL_SCREEN_GRACE); return; }
+            appRotation = mode;
+            rotate();
+        }
         @Override public void trigger(int kind) {
             if (kind == LogTrigger.ANY_KILL) { anyKill(); return; } // frequent and routine: not logged
             Log.i("PadLog", "trigger kind=" + kind + " instance=" + (instance == BarService.this));
-            if (kind == LogTrigger.BAR) barGesture();
+            if (kind == LogTrigger.BAR) barGesture(false);
             // Home long press exists only in 3-button navigation; elsewhere a caller-1000 Breeno line is not the bar.
             else if (kind == LogTrigger.HOME) {
-                if (BarGesture.threeButton(BarService.this)) barGesture();
+                if (BarGesture.threeButton(BarService.this)) barGesture(true);
                 else Log.i("PadBar", "home dispatch skipped: not 3-button navigation");
             }
             else if (kind == LogTrigger.POWER) powerGesture();
@@ -696,6 +821,46 @@ public final class BarService extends AccessibilityService {
         android.widget.Toast.makeText(this, "화면을 끄지 못해 전원 버튼 설정을 원래대로 되돌렸습니다.", android.widget.Toast.LENGTH_LONG).show();
     }
 
+    private static final String BRIDGE_INPUT = "전원 버튼 두 번 누르기 (ColorOS 지갑 단축키)";
+
+    /**
+     * PowerDoubleActivity: the Power Bridge reported ColorOS's double press (no device log). Gemini Assistant follows the
+     * locked-screen option like a long press; anything else opens only on an unlocked screen.
+     */
+    static void bridgePressed(Context context) {
+        Context app = context.getApplicationContext();
+        Log.i("PadBridge", "double press: on=" + bridgeDouble(app) + " target=" + target(app, BRIDGE_TARGET) + " running=" + (instance != null));
+        if (!bridgeDouble(app)) {
+            attemptBegin(app, LAST_DOUBLE, StatusPolicy.CANCELLED, BRIDGE_INPUT, "두 번 눌러 앱 열기 꺼짐");
+            return;
+        }
+        boolean locked = app.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()
+            || !app.getSystemService(PowerManager.class).isInteractive();
+        String selected = target(app, BRIDGE_TARGET);
+        if (GoogleAction.gemini(selected)) {
+            if (locked && !GoogleAction.locked(selected)) {
+                attemptBegin(app, LAST_DOUBLE, StatusPolicy.CANCELLED, BRIDGE_INPUT, "잠금 상태 · 잠금 화면 호출 불가 항목이 선택됨");
+                return;
+            }
+            tileAssistant(app, BRIDGE_TARGET);
+            attemptBegin(app, LAST_DOUBLE, StatusPolicy.HANDED_OFF, BRIDGE_INPUT, "Gemini 요청 전달 중 · Gemini Assistant 창 표시는 확인하지 않음");
+            return;
+        }
+        if (locked) {
+            attemptBegin(app, LAST_DOUBLE, StatusPolicy.CANCELLED, BRIDGE_INPUT, "화면 꺼짐 또는 잠금 상태 · 선택한 기능은 잠금 해제 후에만 실행");
+            return;
+        }
+        BarService service = instance;
+        long attempt = attemptBegin(app, LAST_DOUBLE, StatusPolicy.PENDING, BRIDGE_INPUT, "입력 인식 · 실행 화면 시작 요청");
+        if (service != null) { service.launchTarget(LAST_DOUBLE, attempt, BRIDGE_TARGET); return; }
+        try {
+            app.startActivity(new Intent(app, MainActivity.class).putExtra(MainActivity.ATTEMPT, attempt).putExtra(MainActivity.TARGET_PREF, BRIDGE_TARGET)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        } catch (RuntimeException error) {
+            attemptUpdate(app, LAST_DOUBLE, attempt, StatusPolicy.FAILED, "실행 화면을 시작하지 못함 (" + error.getClass().getSimpleName() + ")");
+        }
+    }
+
     private void doublePressed() {
         if (!PowerButton.applied(this)) return;
         if (!doubleWanted(this) || !granted(this) || !unlockedScreen()) {
@@ -704,25 +869,46 @@ public final class BarService extends AccessibilityService {
                 !doubleWanted(this) ? "두 번 누르기 꺼짐" : !granted(this) ? "접근성 승인 해제됨" : "화면 꺼짐 또는 잠금 상태");
             return;
         }
-        launchTarget(LAST_DOUBLE, attemptBegin(this, LAST_DOUBLE, StatusPolicy.PENDING, DOUBLE_INPUT, "입력 인식 · 실행 화면 시작 요청"), true);
+        launchTarget(LAST_DOUBLE, attemptBegin(this, LAST_DOUBLE, StatusPolicy.PENDING, DOUBLE_INPUT, "입력 인식 · 실행 화면 시작 요청"), POWER_DOUBLE_TARGET);
+    }
+
+    /**
+     * 최근 실행 기록 diagnosis (user request): the last Google kill and what the warm-up did about it, kept in this app's
+     * own storage because the device log rotates within minutes (2026-11-30: a cold Gemini after ColorOS's post-boot
+     * boot_clear sweep could not be explained, the log of the kill was already gone).
+     */
+    static final String GOOGLE_KILL_AT = "google_kill_at", GOOGLE_WARM_AT = "google_warm_at", GOOGLE_WARM = "google_warm";
+
+    private void googleNote(String outcome) {
+        prefs(this).edit().putLong(GOOGLE_WARM_AT, System.currentTimeMillis()).putString(GOOGLE_WARM, outcome).apply();
     }
 
     /** Google's :interactor was killed: restart it now (or at the next screen on) so the next power press is not cold. */
     private void googleDied() {
+        prefs(this).edit().putLong(GOOGLE_KILL_AT, System.currentTimeMillis()).apply();
+        afterGoogleKill();
+    }
+
+    /** Also the deferred screen-on warm-up, which keeps the recorded kill time. */
+    private void afterGoogleKill() {
         long now = SystemClock.elapsedRealtime();
         googleKilledAt = now;
         // The session of a request sent just before this kill died with it: ask once more after Google is back.
         if (ctsRetryArmed && now - ctsAt <= CTS_KILL_WINDOW) {
             ctsRetryArmed = false;
-            String record = ctsRecord; long attempt = ctsAttempt; boolean twice = ctsTwice;
+            String record = ctsRecord; long attempt = ctsAttempt; String pref = ctsPref;
             Log.i("PadCts", "Google killed " + (now - ctsAt) + "ms after Circle to Search: asking again in " + KILL_SETTLE + "ms");
             handler.postDelayed(() -> {
                 if (instance != this || !unlockedScreen()) return;
-                launchTarget(record, attempt, twice, 1); // the settle already passed; only a running rebind still waits
+                launchTarget(record, attempt, pref, 1); // the settle already passed; only a running rebind still waits
                 ctsRetryArmed = false; // once per request: a further kill does not start another round
             }, KILL_SETTLE);
         }
-        if (!getSystemService(PowerManager.class).isInteractive()) { warmOnScreen = true; return; }
+        if (!getSystemService(PowerManager.class).isInteractive()) {
+            warmOnScreen = true;
+            googleNote("화면이 꺼져 있어 켜질 때 다시 준비 예정");
+            return;
+        }
         scheduleWarm(warmTiming.googleDied(SystemClock.elapsedRealtime()));
     }
 
@@ -732,9 +918,21 @@ public final class BarService extends AccessibilityService {
         if (at >= 0) scheduleWarm(at);
     }
 
+    /**
+     * User request (2026-12-01): after a long idle Google was often gone (killed meanwhile, e.g. ColorOS cleanups or a
+     * permission change, or its binding dropped), and the next press started it cold. At screen on after IDLE_WARM_MS
+     * without any rebind, the same warm-up runs once ahead of the press (the power option only, like the kill warm-up).
+     */
+    private static final long IDLE_WARM_MS = 10 * 60_000, IDLE_WARM_DELAY = 1000;
+    /** elapsedRealtime of the last Google rebind (press or warm-up); 0 = never since the service started. */
+    private long googleTouchedAt;
+    /** The pending warm-up is the idle one: it leaves the Google kill record alone. */
+    private boolean warmForIdle;
+
     private void scheduleWarm(long at) {
+        warmForIdle = false;
         handler.removeCallbacks(warm);
-        if (at < 0) { Log.i("PadVoice", "warm-up skipped: repeated Google kill"); return; }
+        if (at < 0) { Log.i("PadVoice", "warm-up skipped: repeated Google kill"); googleNote("건너뜀: 바로 전에 다시 준비함"); return; }
         handler.postDelayed(warm, Math.max(0, at - SystemClock.elapsedRealtime()));
     }
 
@@ -746,16 +944,36 @@ public final class BarService extends AccessibilityService {
             return;
         }
         warmOnScreen = false;
-        if (instance != this || !power(this) || powerPending || !VoiceRepair.activationWanted(this, true)) {
+        boolean idle = warmForIdle; // the idle warm-up writes no Google kill record
+        warmForIdle = false;
+        // Device (2026-12-01): after a "permissions revoked" kill of every Google process this said "Google 음성 설정 아님"
+        // with Google selected again a moment later. Like the power press (VoiceRepair.prepare), a drifted voice service is
+        // first resynced from the assistant role; the two causes are named apart.
+        String skip = instance != this ? "서비스 교체 중" : !power(this) ? "전원 버튼 기능 꺼짐" : powerPending ? "실행 요청 처리 중" : null;
+        if (skip == null) { // only then may the voice service be rewritten (review: not for a feature that is off)
+            if (BootRecovery.permitted(this) && !VoiceRepair.activationWanted(this, true)) VoiceRepair.resync(this);
+            skip = !BootRecovery.permitted(this) ? "보안 설정 쓰기 권한 없음"
+                : !VoiceRepair.activationWanted(this, true) ? "음성 서비스가 Google이 아님" : null;
+        }
+        if (skip != null) {
             warmTiming.cancel();
-            Log.i("PadVoice", "warm-up skipped");
+            Log.i("PadVoice", "warm-up skipped: " + skip + (idle ? " (idle)" : ""));
+            if (!idle) googleNote("건너뜀: " + skip);
             return;
         }
         warmTiming.warmed(SystemClock.elapsedRealtime());
+        googleTouchedAt = SystemClock.elapsedRealtime();
         Context app = getApplicationContext();
         try {
-            new Thread(() -> Log.i("PadVoice", "warm-up after Google kill restored=" + VoiceRepair.run(app)), "PadGoogleWarm").start();
-        } catch (RuntimeException | OutOfMemoryError unavailable) { Log.w("PadVoice", "warm-up thread unavailable"); }
+            new Thread(() -> {
+                boolean restored = VoiceRepair.run(app);
+                Log.i("PadVoice", (idle ? "warm-up after idle" : "warm-up after Google kill") + " restored=" + restored);
+                if (!idle) handler.post(() -> googleNote(restored ? "다시 준비함" : "다시 준비 실패"));
+            }, "PadGoogleWarm").start();
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
+            Log.w("PadVoice", "warm-up thread unavailable");
+            if (!idle) googleNote("다시 준비 실패: 스레드 없음");
+        }
     };
 
     /**
@@ -817,10 +1035,21 @@ public final class BarService extends AccessibilityService {
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             // The log session stays open across screen changes; only the touch window and OEM gesture follow the screen.
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) { cancelPending(); detach(); powerRequest++; handler.removeCallbacks(unlockWatch); }
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                cancelPending(); detach(); powerRequest++; handler.removeCallbacks(unlockWatch);
+                if (warmForIdle) { handler.removeCallbacks(warm); warmForIdle = false; }
+                followSensor(false); // review: no accelerometer while the screen is off; back at screen on if still forced
+            }
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction()) && forcedMode != ROTATION_DEFAULT) followSensor(true);
             configure();
             if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
-                if (warmOnScreen) googleDied();
+                if (warmOnScreen) afterGoogleKill();
+                // Never in place of a pending kill warm-up (review: that one keeps its Google kill record).
+                else if (SystemClock.elapsedRealtime() - googleTouchedAt >= IDLE_WARM_MS && power(BarService.this) && !handler.hasCallbacks(warm)) {
+                    warmForIdle = true; // see IDLE_WARM_MS
+                    handler.removeCallbacks(warm);
+                    handler.postDelayed(warm, IDLE_WARM_DELAY);
+                }
                 unlockPolls = 0;
                 handler.removeCallbacks(unlockWatch);
                 if (logsWanted(BarService.this) && logsPermitted(BarService.this) && logs.state() == LogSession.OFF)
@@ -852,6 +1081,7 @@ public final class BarService extends AccessibilityService {
         super.onCreate();
         windows = getSystemService(WindowManager.class);
         appWindows = getApplicationContext().getSystemService(WindowManager.class);
+        restoreRotation(this); // forced while an app was in full screen, then the process died
         VoiceRepair.recover(this); // A voice rebind interrupted by process death restores the exact original selection.
         Tweaks.reapply(this); // ColorOS resets some of them (clock seconds) at boot
         Tweaks.watchRefreshRate(this);
@@ -902,7 +1132,7 @@ public final class BarService extends AccessibilityService {
         Alerts.scheduleUpdateCheck(this); // restores the job after a force-stop or reinstall cleared it
         // An option that reads device logs is on, but the one-time ADB grant is missing (reinstall, revoke).
         if (logsWanted(this) && !logsPermitted(this)) Alerts.logMissing(this, false, "기기 로그 권한이 없습니다",
-            "ColorOS 기본 바·전원 버튼 실행에 필요합니다. 눌러서 최초 ADB 설정 안내를 확인해주세요.");
+            "켜 둔 기능에 기기 로그가 필요합니다. 눌러서 최초 ADB 설정 안내를 확인해주세요.");
         handler.removeCallbacks(logCheck);
         handler.postDelayed(logCheck, LOG_CHECK_DELAY);
         notifyState(); // configure + refresh any visible settings screen (it may predate this connection)
@@ -927,6 +1157,12 @@ public final class BarService extends AccessibilityService {
         // Both modes (see keeper): accessibility overlay while bound, app overlay in overlay mode. Only while a feature
         // still runs (bar or the log-driven power functions); after 끄기 with nothing left, no window is kept.
         if (enabled(this) || logsWanted(this)) keep(); else unkeep();
+        // The session re-reports the mode of the app already in front (rotation listener) when the map changes.
+        java.util.Map<String, Integer> rotations = rotationApps(this);
+        if (rotations.isEmpty()) appRotation = ROTATION_DEFAULT;
+        logs.rotationWatch(!rotations.isEmpty() || forcedRotation(this) != ROTATION_DEFAULT);
+        logs.rotationApps(rotations);
+        rotate();
         running = enabled(this);
         handler.removeCallbacks(restoreTarget);
         handler.removeCallbacks(longPress);
@@ -981,6 +1217,7 @@ public final class BarService extends AccessibilityService {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     moved = false; holdFired = false;
+                    pressDown = event.getDownTime();
                     downX = event.getRawX(); downY = event.getRawY();
                     handler.removeCallbacks(longPress);
                     pressHold = holdMs(this);
@@ -994,7 +1231,8 @@ public final class BarService extends AccessibilityService {
                     break;
                 case MotionEvent.ACTION_UP:
                     handler.removeCallbacks(longPress);
-                    // Some OEM input scheduling delays the timer until release.
+                    // Device (gesture navigation + taskbar): ColorOS holds touches on the bar and replays a short press
+                    // to this area only on release (down and up arrive together), so the timer never ran: fire here.
                     if (BarGesture.releaseShouldTrigger(event.getEventTime()-event.getDownTime(), pressHold, moved, holdFired)) longPress.run();
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
@@ -1030,18 +1268,21 @@ public final class BarService extends AccessibilityService {
     @Override public void onDestroy() {
         if (instance == this) instance = null;
         powerRequest++;
+        boolean disconnected = bound;
+        bound = false;
+        if (disconnected) Alerts.accessibilityDisconnected(this);
         BootRecovery.serviceChanged();
         handler.removeCallbacks(warm);
         handler.removeCallbacks(logCheck);
         handler.removeCallbacks(autoRetry);
         handler.removeCallbacks(bootPrompt);
         handler.removeCallbacks(unlockWatch);
-        handler.removeCallbacks(recoverPrompt);
         handler.removeCallbacks(declinedRetry);
         running = false;
         cancelPending();
         detach();
         unkeep();
+        unrotate();
         logs.close();
         PowerButton.restore(this); // No reader, no screen-off from this app: the system short press comes back first.
         if (nativeMode(this)) BarGesture.restore(this); // No reader while unbound; reapplied after the next approved session.
@@ -1051,7 +1292,9 @@ public final class BarService extends AccessibilityService {
     }
 
     @Override public boolean onUnbind(Intent intent) {
+        boolean disconnected = bound;
         bound = false;
+        if (disconnected) Alerts.accessibilityDisconnected(this);
         BootRecovery.serviceChanged();
         // Overlay mode keeps running as a started service: the touch area comes back as an app overlay.
         if (overlayMode(this) && instance == this) {
@@ -1089,6 +1332,228 @@ public final class BarService extends AccessibilityService {
         View view = new View(this);
         try { (bound ? windows : appWindows).addView(view, p); keeper = view; keeperBound = bound; }
         catch (RuntimeException error) { Log.w("PadBar", "keeper overlay unavailable", error); }
+    }
+
+    /** 편의 기능 → 화면 회전 강제 적용 (user request): 0 기본 (off), 1 가로, 2 세로. */
+    static final String ROTATION_FORCE = "rotation_force";
+    static final int ROTATION_DEFAULT = 0, ROTATION_LANDSCAPE = 1, ROTATION_PORTRAIT = 2;
+    static int forcedRotation(Context context) { return prefs(context).getInt(ROTATION_FORCE, ROTATION_DEFAULT); }
+    /** Per app (user request): "package=mode" entries; the resumed app's entry wins over ROTATION_FORCE. Needs device logs. */
+    static final String ROTATION_APPS = "rotation_apps";
+    static java.util.Map<String, Integer> rotationApps(Context context) {
+        java.util.Map<String, Integer> modes = new java.util.HashMap<>();
+        for (String entry : prefs(context).getStringSet(ROTATION_APPS, java.util.Collections.emptySet())) {
+            int split = entry.lastIndexOf('=');
+            try { if (split > 0) modes.put(entry.substring(0, split), Integer.parseInt(entry.substring(split + 1))); }
+            catch (NumberFormatException ignored) { }
+        }
+        return modes;
+    }
+    static void rotationApp(Context context, String pkg, int mode) {
+        java.util.Set<String> entries = new java.util.HashSet<>();
+        for (java.util.Map.Entry<String, Integer> e : rotationApps(context).entrySet())
+            if (!e.getKey().equals(pkg)) entries.add(e.getKey() + "=" + e.getValue());
+        if (mode != ROTATION_DEFAULT) entries.add(pkg + "=" + mode);
+        prefs(context).edit().putStringSet(ROTATION_APPS, entries).apply();
+    }
+
+    private View fullScreenWatch;
+    private int rotatorMode;
+    /** The mode now written to the system rotation (0 = not forced). */
+    private int forcedMode;
+    /** Mode set for the app in front (0 = none or unknown: ROTATION_FORCE applies); from the log session's app switches. */
+    private int appRotation;
+    /** The status bar is hidden (an app in full screen): only then is the rotation forced (user request). */
+    private boolean fullScreen;
+    /** Journal of the user's rotation settings while forced, so a crash or reinstall still gives them back. */
+    private static final String SAVED_ACCEL = "rotation_saved_accel", SAVED_USER = "rotation_saved_user";
+    /** Other possible user_rotation value during an interrupted system write (including a partial restore). */
+    private static final String SAVED_PREVIOUS = "rotation_saved_previous";
+    /** The user_rotation value this app last wrote while forced (restoreRotation checks it is still in place). */
+    private static final String SAVED_FORCED = "rotation_saved_forced";
+
+    /**
+     * 다른 앱 위에 표시 for the full-screen watch (only an app overlay sits below the status bar and so sees it), and
+     * 보안 설정 쓰기 for the system rotation setting.
+     */
+    static boolean rotationPermitted(Context context) { return Settings.canDrawOverlays(context) && BootRecovery.permitted(context); }
+
+    /**
+     * fullScreenWatch: a 1x1 untouchable app overlay, below the status bar, so its insets follow the status bar (a window
+     * receives only the insets of system bars above it: as an accessibility overlay it always read "hidden", and the
+     * window metrics always read "shown"). While the status bar is hidden (full screen) the system rotation is forced.
+     * Device (rotation lock on, large screen with ignoreOrientationRequest): a window's screenOrientation was ignored
+     * while the full-screen app was in front (applied only at the recents gesture); user_rotation applied at once.
+     */
+    private void rotate() {
+        int mode = appRotation != ROTATION_DEFAULT ? appRotation : forcedRotation(this);
+        if (mode == ROTATION_DEFAULT || !rotationPermitted(this)) { unrotate(); return; }
+        rotatorMode = mode;
+        if (fullScreenWatch == null) {
+            View watch = new View(this);
+            watch.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean full = !insets.isVisible(android.view.WindowInsets.Type.statusBars());
+                // Device (2026-11-30): a taskbar swipe, an ad and a real exit all show the status and navigation bars
+                // alike; only how long they stay differs, hence FULL_SCREEN_GRACE.
+                handler.removeCallbacks(fullScreenEnded);
+                if (full && !fullScreen) { fullScreen = true; Log.i("PadBar", "full screen=true"); logs.markFullScreen(true); orient(); }
+                else if (!full && fullScreen) handler.postDelayed(fullScreenEnded, FULL_SCREEN_GRACE);
+                return insets;
+            });
+            WindowManager.LayoutParams p = new WindowManager.LayoutParams(1, 1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+            p.gravity = Gravity.TOP | Gravity.LEFT;
+            p.setTitle("PadFullScreen");
+            try { appWindows.addView(watch, p); fullScreenWatch = watch; }
+            catch (RuntimeException error) { Log.w("PadBar", "full screen watch unavailable", error); return; }
+        }
+        orient();
+    }
+
+    /**
+     * Rotation lock on with the chosen side while in full screen; the user's own values back otherwise. The side follows
+     * how the tablet is held (user request: turning it over flips the picture), from the sensor while forced.
+     */
+    private void orient() {
+        int want = fullScreen && fullScreenWatch != null ? rotatorMode : ROTATION_DEFAULT;
+        if (want == ROTATION_DEFAULT) {
+            followSensor(false);
+            forcedRotation = -1;
+            if (restoreRotation(this)) forcedMode = ROTATION_DEFAULT;
+            return;
+        }
+        if (want == forcedMode) return;
+        android.content.ContentResolver resolver = getContentResolver();
+        SharedPreferences bar = prefs(this);
+        try {
+            if (bar.contains(SAVED_PREVIOUS) && !restoreRotation(this)) return;
+            if (!bar.contains(SAVED_USER) && !bar.edit()
+                .putInt(SAVED_ACCEL, Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0))
+                .putInt(SAVED_USER, Settings.System.getInt(resolver, Settings.System.USER_ROTATION, 0)).commit()) return;
+            if (!Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0)) return;
+            forcedMode = want;
+            forcedRotation = -1;
+            if (!setForcedRotation(side(want, heldAt))) {
+                forcedMode = ROTATION_DEFAULT;
+                restoreRotation(this);
+                return;
+            }
+            followSensor(true);
+        } catch (RuntimeException refused) { Log.w("PadBar", "rotation setting refused", refused); }
+    }
+
+    /** The last sensor reading (degrees the tablet is turned, OrientationEventListener), -1 when unknown. */
+    private int heldAt = -1;
+    /** The user_rotation value now written, -1 before the first write of a forced period. */
+    private int forcedRotation = -1;
+    private android.view.OrientationEventListener sensor;
+
+    /**
+     * The display rotation for mode at a held angle; the angle bands leave 30° of slack on each side so the picture does
+     * not flip back and forth near the diagonal. Unknown or between bands: keep the current side (the first: 90 / 0).
+     */
+    static int side(int mode, int degrees) {
+        if (mode == ROTATION_LANDSCAPE) {
+            if (degrees >= 60 && degrees <= 120) return android.view.Surface.ROTATION_270;
+            if (degrees >= 240 && degrees <= 300) return android.view.Surface.ROTATION_90;
+            return -1;
+        }
+        if (degrees >= 0 && (degrees <= 30 || degrees >= 330)) return android.view.Surface.ROTATION_0;
+        if (degrees >= 150 && degrees <= 210) return android.view.Surface.ROTATION_180;
+        return -1;
+    }
+
+    private boolean setForcedRotation(int rotation) {
+        if (rotation < 0) rotation = forcedRotation >= 0 ? forcedRotation
+            : forcedMode == ROTATION_LANDSCAPE ? android.view.Surface.ROTATION_90 : android.view.Surface.ROTATION_0;
+        if (rotation == forcedRotation) return true;
+        try {
+            int previous = Settings.System.getInt(getContentResolver(), Settings.System.USER_ROTATION, 0);
+            if (!prefs(this).edit().putInt(SAVED_FORCED, rotation).putInt(SAVED_PREVIOUS, previous).commit()) return false;
+            if (!Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION, rotation)) return false;
+            forcedRotation = rotation;
+            prefs(this).edit().remove(SAVED_PREVIOUS).commit();
+            return true;
+        } catch (RuntimeException refused) { Log.w("PadBar", "rotation setting refused", refused); }
+        return false;
+    }
+
+    /** The accelerometer runs only while a rotation is forced. */
+    private void followSensor(boolean on) {
+        if (!on) { // keeps forcedRotation: after screen off/on the side in use stays (review: it flipped to the default)
+            if (sensor != null) sensor.disable();
+            sensor = null;
+            return;
+        }
+        if (sensor != null) return;
+        sensor = new android.view.OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int degrees) {
+                if (degrees == ORIENTATION_UNKNOWN) return;
+                heldAt = degrees;
+                if (forcedMode != ROTATION_DEFAULT) setForcedRotation(side(forcedMode, degrees));
+            }
+        };
+        if (sensor.canDetectOrientation()) sensor.enable(); else sensor = null;
+    }
+
+    /** Gives back the journaled rotation settings (also at service start: a crash while forced). */
+    static boolean restoreRotation(Context context) {
+        SharedPreferences bar = prefs(context);
+        if (!bar.contains(SAVED_USER)) return true;
+        android.content.ContentResolver resolver = context.getContentResolver();
+        try {
+            // Review: a restore that failed earlier (permission gone) leaves the journal; by now the user may have set the
+            // rotation by hand. Only while the settings still hold what this app forced are the saved values written back.
+            int forced = bar.getInt(SAVED_FORCED, -1);
+            int current = Settings.System.getInt(resolver, Settings.System.USER_ROTATION, -1);
+            boolean stillForced = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, -1) == 0
+                && (forced < 0 || current == forced || current == bar.getInt(SAVED_PREVIOUS, forced));
+            if (stillForced) {
+                int original = bar.getInt(SAVED_USER, 0);
+                // Either value can remain after a partial failure; keep both until both system writes succeed.
+                if (!bar.edit().putInt(SAVED_FORCED, current).putInt(SAVED_PREVIOUS, original).commit()) return false;
+                if (!Settings.System.putInt(resolver, Settings.System.USER_ROTATION, original)) return false;
+                if (!Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, bar.getInt(SAVED_ACCEL, 0))) return false;
+            } else Log.i("PadBar", "rotation changed by the user meanwhile: saved values dropped");
+        } catch (RuntimeException refused) { Log.w("PadBar", "rotation restore refused", refused); return false; }
+        return bar.edit().remove(SAVED_ACCEL).remove(SAVED_USER).remove(SAVED_FORCED).remove(SAVED_PREVIOUS).commit();
+    }
+
+    /**
+     * Device (user request): the status bar shows for a moment in full screen (taskbar swipe, an ad closing) and the
+     * screen turned back for it; full screen counts as ended only once the bar stays shown this long. Leaving the app
+     * (app switch) still restores at once through unrotate.
+     */
+    private static final long FULL_SCREEN_GRACE = 2500;
+    /** The app with a forced rotation stayed away for FULL_SCREEN_GRACE: its rotation ends. */
+    private final Runnable appLeft = () -> {
+        if (instance != this) return; // review: never after this service stopped (unrotate also cancels it)
+        appRotation = ROTATION_DEFAULT;
+        rotate();
+    };
+    private final Runnable fullScreenEnded = () -> endFullScreen("grace");
+
+    private void endFullScreen(String why) {
+        handler.removeCallbacks(fullScreenEnded);
+        if (!fullScreen) return;
+        fullScreen = false;
+        logs.markFullScreen(false);
+        Log.i("PadBar", "full screen=false (" + why + ")");
+        orient();
+    }
+
+    private void unrotate() {
+        handler.removeCallbacks(fullScreenEnded);
+        handler.removeCallbacks(appLeft);
+        if (fullScreenWatch != null) {
+            Log.i("PadBar", "full screen watch removed");
+            try { appWindows.removeViewImmediate(fullScreenWatch); } catch (RuntimeException ignored) { }
+            fullScreenWatch = null;
+        }
+        fullScreen = false;
+        logs.markFullScreen(false);
+        orient();
     }
 
     private void unkeep() {

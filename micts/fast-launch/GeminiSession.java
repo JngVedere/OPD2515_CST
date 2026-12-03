@@ -98,9 +98,25 @@ final class GeminiSession {
             if (info == null || !info.exported || !info.enabled || !GOOGLE.equals(info.packageName)) return null;
             if (info.readPermission != null
                     && context.checkSelfPermission(info.readPermission) != PackageManager.PERMISSION_GRANTED) return null;
-            return context.getContentResolver().acquireUnstableContentProviderClient(GOOGLE_PROVIDER);
+            ContentProviderClient client = context.getContentResolver().acquireUnstableContentProviderClient(GOOGLE_PROVIDER);
+            noteRelatedStart(context, client != null);
+            return client;
         } catch (RuntimeException unavailable) {
             return null;
         }
+    }
+
+    /**
+     * 권한과 의존성 확인 → 관련 실행: ColorOS does not tell apps this setting. With Google not running and OpdCTS not
+     * allowed to start it, the provider comes back null (device log: "OplusAppStartupManager: prevent start
+     * com.google.android.googlequicksearchbox … GsaPublicContentProvider"). A client is no proof of the opposite: it
+     * also comes back while Google already runs, so RELATED_OK_AT never clears a recorded block (only the user's
+     * confirmation in SetupActivity does); it only tells "not blocked so far" when nothing is recorded.
+     */
+    static final String RELATED_BLOCKED_AT = "related_google_blocked_at", RELATED_OK_AT = "related_google_ok_at";
+
+    private static void noteRelatedStart(Context context, boolean started) {
+        context.getSharedPreferences("bar", Context.MODE_PRIVATE).edit()
+            .putLong(started ? RELATED_OK_AT : RELATED_BLOCKED_AT, System.currentTimeMillis()).apply();
     }
 }

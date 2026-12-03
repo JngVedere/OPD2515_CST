@@ -1,6 +1,7 @@
 package dev.padhelper.fastcts;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
@@ -14,9 +15,11 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -28,16 +31,34 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 일부 앱에서 하단 영역 인식 강제 사용: the app list as its own screen, laid out like ColorOS 게임 스페이스 → 관리
- * (search bar, then cards of icon + name + switch; two columns on a wide screen). Apps chosen earlier come first.
- * Each switch is saved and applied at once.
+ * App list screen, laid out like ColorOS 게임 스페이스 → 관리 (search bar, then cards of icon + name + switch; two
+ * columns on a wide screen). Three modes (four lists); 시스템 앱 표시 at the top right adds preinstalled apps:
+ * - 일부 앱에서 하단 영역 인식 강제 사용 (default): several apps, each switch saved and applied at once; chosen apps first.
+ * - 연결 앱 / 두 번 누르면 열 앱 (EXTRA_PICK, user request: same design): exactly one choice with radio marks; the current
+ *   choice first, then Circle to Search (and "아무것도 하지 않기" for the double press), then the other apps.
+ * - 화면 회전 강제 적용 (PICK_ROTATION, user request: per app): "모든 앱" first, then apps with a mode, then the rest;
+ *   each row shows its mode and a tap picks 기본 / 가로 / 세로.
  */
 public final class TouchAppsActivity extends Activity {
+    /** Single-choice mode: PICK_TARGET (연결 앱) or PICK_DOUBLE (두 번 누르면 열 앱). */
+    static final String EXTRA_PICK = "pick";
+    static final int PICK_TARGET = 1, PICK_DOUBLE = 2, PICK_ROTATION = 3;
+    /** 길게 눌러 앱 열기 (전원 버튼) and 두 번 눌러 앱 열기 (Power Bridge). */
+    static final int PICK_POWER = 4, PICK_BRIDGE = 5;
+    /** Keys of the built-in choices: Circle to Search is the empty component, as MainActivity.cts reads it. */
+    private static final String KEY_CTS = "", KEY_NONE = "\u0000none", KEY_ALL = "\u0000all";
+    private static final String CTS_LABEL = "서클 투 서치", NONE_LABEL = "아무것도 하지 않기";
+
     private static final class App {
-        final String name, label;
+        final String name, key, label;
         final Drawable icon;
-        App(String name, String label, Drawable icon) { this.name = name; this.label = label; this.icon = icon; }
+        /** Preinstalled and never updated (Settings, Camera, ...): hidden unless 시스템 앱 표시. */
+        boolean system;
+        /** name: package (multi mode); key: launcher component, or KEY_CTS / KEY_NONE (single mode). */
+        App(String name, String key, String label, Drawable icon) { this.name = name; this.key = key; this.label = label; this.icon = icon; }
     }
+    static final String SHOW_SYSTEM = "app_list_show_system";
+    private boolean showSystem;
 
     private SharedPreferences preferences;
     private final Set<String> chosen = new HashSet<>();
@@ -47,12 +68,28 @@ public final class TouchAppsActivity extends Activity {
     private String query = "";
     private int secondary, pageColor, cardColor;
     private android.content.res.ColorStateList primary;
+    private int pick;
+    /** Single mode: the key chosen when the screen opened (kept at the top while searching). */
+    private String current;
+    /** Rotation mode: package → mode, as saved. */
+    private java.util.Map<String, Integer> rotations;
+    private static final String[] ROTATION_LABELS = {"기본", "가로", "세로"};
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (getActionBar() != null) getActionBar().hide(); // own top bar below
         preferences = getSharedPreferences("bar", MODE_PRIVATE);
-        chosen.addAll(BarService.touchApps(this));
+        pick = getIntent().getIntExtra(EXTRA_PICK, 0);
+        if (pick == PICK_TARGET) {
+            String target = BarService.target(this, MainActivity.TARGET_COMPONENT);
+            current = target == null || target.isEmpty() ? KEY_CTS : target;
+        } else if (pick == PICK_DOUBLE) {
+            String target = preferences.getString(BarService.POWER_DOUBLE_TARGET, null);
+            current = target == null ? KEY_NONE : target;
+        } else if (pick == PICK_POWER) current = BarService.target(this, BarService.POWER_TARGET);
+        else if (pick == PICK_BRIDGE) current = BarService.target(this, BarService.BRIDGE_TARGET);
+        else if (pick == PICK_ROTATION) rotations = BarService.rotationApps(this);
+        else chosen.addAll(BarService.touchApps(this));
         android.content.res.TypedArray colors = obtainStyledAttributes(new int[]{android.R.attr.textColorSecondary, android.R.attr.textColorPrimary});
         secondary = colors.getColor(0, 0xFF808080);
         primary = colors.getColorStateList(1);
@@ -84,10 +121,24 @@ public final class TouchAppsActivity extends Activity {
         back.setOnClickListener(v -> finish());
         top.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView title = new TextView(this);
-        title.setText("하단 영역 인식 강제 사용 앱"); title.setTextSize(22); title.setTextColor(primary);
+        title.setText(pick == PICK_TARGET ? "연결할 앱 선택" : pick == PICK_DOUBLE ? "두 번 누르면 열 앱"
+            : pick == PICK_POWER ? "길게 누르면 열 기능" : pick == PICK_BRIDGE ? "두 번 누르면 열 기능"
+            : pick == PICK_ROTATION ? "전체화면 화면 회전 설정" : "하단 영역 인식 강제 사용 앱");
+        title.setTextSize(22); title.setTextColor(primary);
         title.setTypeface(null, Typeface.BOLD);
         title.setPadding(dp(16), 0, 0, 0);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        showSystem = preferences.getBoolean(SHOW_SYSTEM, false);
+        Switch system = new Switch(this);
+        system.setText("시스템 앱 표시"); system.setTextSize(15); system.setTextColor(secondary);
+        system.setSwitchPadding(dp(8));
+        system.setChecked(showSystem);
+        system.setOnCheckedChangeListener((button, checked) -> {
+            showSystem = checked;
+            preferences.edit().putBoolean(SHOW_SYSTEM, checked).apply();
+            render();
+        });
+        top.addView(system);
         root.addView(top);
 
         // Search: a rounded pill.
@@ -113,7 +164,13 @@ public final class TouchAppsActivity extends Activity {
         root.addView(search, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView hint = new TextView(this);
-        hint.setText("켠 앱이 화면에 있을 때만 ColorOS 기본 바 대신 하단 터치 영역으로 실행합니다.");
+        hint.setText(pick == PICK_TARGET ? "하단 영역을 길게 누르면 열 앱을 하나 고릅니다."
+            : pick == PICK_DOUBLE ? "전원 버튼을 두 번 누르면 열 앱을 하나 고릅니다."
+            : pick == PICK_POWER ? "전원 버튼을 길게 누르면 열 기능이나 앱을 하나 고릅니다. 잠금 화면에서는 '잠금 화면 호출 가능' Gemini Assistant만 열립니다."
+            : pick == PICK_BRIDGE ? "전원 버튼을 두 번 누르면 열 기능이나 앱을 하나 고릅니다. 잠금 화면에서는 '잠금 화면 호출 가능' Gemini Assistant만 열립니다."
+            : pick == PICK_ROTATION ? "전체 화면일 때만 적용되며, '다른 앱 위에 표시' 권한이 필요합니다. 앱별 설정이 '모든 앱'보다 우선하며, 기기 로그 권한도 필요합니다."
+            : "켠 앱이 화면에 있을 때만 ColorOS 기본 바 대신 하단 터치 영역으로 실행합니다.");
+        if (pick == PICK_ROTATION) hint.setText(bold(hint.getText(), "전체 화면", "다른 앱 위에 표시", "기기 로그"));
         hint.setTextSize(14); hint.setTextColor(secondary);
         hint.setPadding(dp(4), dp(12), dp(4), 0);
         root.addView(hint);
@@ -129,8 +186,35 @@ public final class TouchAppsActivity extends Activity {
         list.addView(loading);
         root.setBackgroundColor(pageColor); // same surfaces as the settings screen
         setContentView(root);
+        SetupActivity.darkBarIcons(getWindow(), pageColor != 0xFF000000); // dark clock on the light page
 
-        // Labels and icons off the main thread (about a hundred apps).
+        // ColorOS 앱 목록 가져오기 (user request: asked when the list opens); the list reloads once it is allowed.
+        if (appListPermission() && checkSelfPermission(APP_LIST) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{APP_LIST}, APP_LIST_REQUEST);
+        load();
+    }
+
+    private static final String APP_LIST = "com.android.permission.GET_INSTALLED_APPS";
+    private static final int APP_LIST_REQUEST = 46;
+
+    /** Defined on ColorOS only; elsewhere nothing is asked. */
+    private boolean appListPermission() {
+        try { getPackageManager().getPermissionInfo(APP_LIST, 0); return true; }
+        catch (android.content.pm.PackageManager.NameNotFoundException absent) { return false; }
+    }
+
+    /** Back from the 다른 앱 위에 표시 page: the rotation window can be added now. */
+    @Override protected void onResume() {
+        super.onResume();
+        if (pick == PICK_ROTATION) BarService.refreshConfiguration();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request == APP_LIST_REQUEST && results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) load();
+    }
+
+    /** Labels and icons off the main thread (a few hundred apps with 시스템 앱 표시). */
+    private void load() {
         new Thread(() -> {
             List<App> loaded = new ArrayList<>();
             Set<String> seen = new HashSet<>();
@@ -138,36 +222,184 @@ public final class TouchAppsActivity extends Activity {
             for (ResolveInfo info : getPackageManager().queryIntentActivities(launcher, 0)) {
                 String name = info.activityInfo.packageName;
                 if (!info.activityInfo.exported || getPackageName().equals(name) || !seen.add(name)) continue;
-                loaded.add(new App(name, info.loadLabel(getPackageManager()).toString(), info.loadIcon(getPackageManager())));
+                String component = new ComponentName(name, info.activityInfo.name).flattenToString();
+                App app = new App(name, component, info.loadLabel(getPackageManager()).toString(), info.loadIcon(getPackageManager()));
+                int flags = info.activityInfo.applicationInfo.flags;
+                app.system = (flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                    && (flags & android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
+                loaded.add(app);
             }
+            // Apps without a launcher icon (게임 지원, ...): listed under 시스템 앱 표시; a package is enough there, but
+            // 연결 앱 / 두 번 누르면 열 앱 need an activity to start, so those lists keep launcher apps only.
+            if (pick == 0 || pick == PICK_ROTATION)
+                for (android.content.pm.ApplicationInfo info : getPackageManager().getInstalledApplications(0)) {
+                    if (getPackageName().equals(info.packageName) || !seen.add(info.packageName)) continue;
+                    App app = new App(info.packageName, info.packageName, info.loadLabel(getPackageManager()).toString(),
+                        info.loadIcon(getPackageManager()));
+                    app.system = true;
+                    loaded.add(app);
+                }
             Collator order = Collator.getInstance();
             loaded.sort((a, b) -> order.compare(a.label, b.label));
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
+                apps.clear();
                 apps.addAll(loaded);
                 render();
             });
         }, "TouchAppsLoad").start();
     }
 
-    /** Chosen apps (as they were when the screen opened or the search changed), then the rest, filtered by the search. */
+    /** Only the legacy "nothing" choice is outside Google actions. */
+    private List<App> builtIns() {
+        List<App> entries = new ArrayList<>();
+        if (pick == PICK_DOUBLE) entries.add(new App(null, KEY_NONE, NONE_LABEL, tinted("ic_nav_home", false)));
+        return entries;
+    }
+
+    /** 구글 기능: Circle to Search, both Gemini variants and the other Google actions, for every picker. */
+    private List<App> googleEntries() {
+        List<App> entries = new ArrayList<>();
+        entries.add(new App(null, KEY_CTS, CTS_LABEL, googleIcon()));
+        for (String key : GoogleAction.ALL)
+            entries.add(new App(null, key, GoogleAction.label(key), googleIcon()));
+        return entries;
+    }
+
+    private Drawable googleIcon() {
+        try { return getPackageManager().getApplicationIcon(ShizukuSetup.GOOGLE); }
+        catch (android.content.pm.PackageManager.NameNotFoundException missing) { return tinted("ic_tile_search", true); }
+    }
+
+    private Drawable tinted(String name, boolean shown) {
+        int id = getResources().getIdentifier(name, "drawable", getPackageName());
+        if (id == 0 || !shown) return new android.graphics.drawable.ColorDrawable(0); // blank slot keeps the rows aligned
+        Drawable icon = getDrawable(id).mutate();
+        icon.setTint(secondary);
+        return icon;
+    }
+
+    private boolean matches(App app) {
+        if (app.system && !showSystem && !kept(app)) return false;
+        return query.isEmpty() || app.label.toLowerCase(Locale.ROOT).contains(query);
+    }
+
+    /** A system app already chosen or set stays listed while system apps are hidden. */
+    private boolean kept(App app) {
+        return pick == 0 ? chosen.contains(app.name) : pick == PICK_ROTATION ? rotations.containsKey(app.name) : isCurrent(app);
+    }
+
     private void render() {
         if (apps.isEmpty()) return;
         list.removeAllViews();
+        if (pick == PICK_ROTATION) { renderRotation(); return; }
+        if (pick != 0) { renderPick(); return; }
+        // Chosen apps (as they were when the screen opened or the search changed), then the rest, filtered by the search.
         List<App> on = new ArrayList<>(), off = new ArrayList<>();
         for (App app : apps) {
-            if (!query.isEmpty() && !app.label.toLowerCase(Locale.ROOT).contains(query)) continue;
+            if (!matches(app)) continue;
             (chosen.contains(app.name) ? on : off).add(app);
         }
-        if (on.isEmpty() && off.isEmpty()) {
-            TextView none = new TextView(this);
-            none.setText("검색 결과가 없습니다."); none.setTextSize(15); none.setTextColor(secondary);
-            none.setPadding(dp(4), dp(24), 0, 0);
-            list.addView(none);
-            return;
-        }
+        if (on.isEmpty() && off.isEmpty()) { none(); return; }
         section("선택한 앱", on);
         section(on.isEmpty() ? "앱" : "다른 앱", off);
+    }
+
+    /** Single choice: the current choice, then the built-ins (Circle to Search at the top, user request), then the rest. */
+    private void renderPick() {
+        List<App> selected = new ArrayList<>(), quick = new ArrayList<>(), google = new ArrayList<>(), others = new ArrayList<>();
+        for (App app : builtIns()) {
+            if (!matches(app)) continue;
+            (app.key.equals(current) ? selected : quick).add(app);
+        }
+        for (App app : googleEntries()) {
+            if (!matches(app)) continue;
+            (app.key.equals(current) ? selected : google).add(app);
+        }
+        for (App app : apps) {
+            if (!matches(app)) continue;
+            (isCurrent(app) ? selected : others).add(app);
+        }
+        if (selected.isEmpty() && quick.isEmpty() && google.isEmpty() && others.isEmpty()) { none(); return; }
+        section("선택한 앱", selected);
+        section("빠른 실행", quick);
+        section("구글 기능", google);
+        section("다른 앱", others);
+    }
+
+    /** Rotation: "모든 앱", then the apps with a mode of their own, then the rest. */
+    private void renderRotation() {
+        List<App> all = new ArrayList<>(), set = new ArrayList<>(), others = new ArrayList<>();
+        App global = new App(null, KEY_ALL, "모든 앱", tinted("ic_nav_home", true));
+        if (matches(global)) all.add(global);
+        for (App app : apps) {
+            if (!matches(app)) continue;
+            (rotations.containsKey(app.name) ? set : others).add(app);
+        }
+        if (all.isEmpty() && set.isEmpty() && others.isEmpty()) { none(); return; }
+        section("전체", all);
+        section("설정한 앱", set);
+        section("다른 앱", others);
+    }
+
+    private int rotation(App app) {
+        if (KEY_ALL.equals(app.key)) return BarService.forcedRotation(this);
+        Integer mode = rotations.get(app.name);
+        return mode == null ? BarService.ROTATION_DEFAULT : mode;
+    }
+
+    /** 기본 for an app = no entry (the "모든 앱" mode applies). */
+    private void rotationDialog(App app, TextView value) {
+        boolean all = KEY_ALL.equals(app.key);
+        String[] labels = {all ? "기본 (강제하지 않음)" : "기본 ('모든 앱' 설정 따름)", ROTATION_LABELS[1], ROTATION_LABELS[2]};
+        new android.app.AlertDialog.Builder(this).setTitle(app.label)
+            .setSingleChoiceItems(labels, rotation(app), (dialog, mode) -> {
+                // Same gate as the other log-driven switches: the app in front is known only from the device log.
+                if (!all && mode != BarService.ROTATION_DEFAULT && !BarService.logsPermitted(this)) {
+                    dialog.dismiss();
+                    android.widget.Toast.makeText(this, "앱별 설정은 기기 로그 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (all) preferences.edit().putInt(BarService.ROTATION_FORCE, mode).apply();
+                else {
+                    BarService.rotationApp(this, app.name, mode);
+                    rotations = BarService.rotationApps(this);
+                }
+                value.setText(rotationLabel(app));
+                BarService.refreshConfiguration();
+                dialog.dismiss();
+                if (mode == BarService.ROTATION_DEFAULT) return;
+                if (!BootRecovery.permitted(this)) { // the system rotation setting is a secure-settings write
+                    android.widget.Toast.makeText(this, "보안 설정 쓰기 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (!BarService.rotationPermitted(this)) { // onResume applies it once allowed
+                    android.widget.Toast.makeText(this, "전체 화면을 감지하려면 '다른 앱 위에 표시' 권한이 필요합니다.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + getPackageName())));
+                    return;
+                }
+                if (!BarService.serviceRunning())
+                    android.widget.Toast.makeText(this, "접근성에서 OpdCTS가 켜져 있어야 적용됩니다.", android.widget.Toast.LENGTH_LONG).show();
+                // As SetupActivity.approveIfNeeded: the first per-app mode turns the log on, so ask for the approval.
+                else if (!all && BarService.granted(this) && BarService.logState() == LogSession.OFF) BarService.requestApproval(this);
+            })
+            .setNegativeButton("닫기", null).show();
+    }
+
+    private String rotationLabel(App app) {
+        int mode = rotation(app);
+        return mode == BarService.ROTATION_DEFAULT && !KEY_ALL.equals(app.key) ? "" : ROTATION_LABELS[Math.min(Math.max(mode, 0), 2)];
+    }
+
+    private void none() {
+        TextView none = new TextView(this);
+        none.setText("검색 결과가 없습니다."); none.setTextSize(15); none.setTextColor(secondary);
+        none.setPadding(dp(4), dp(24), 0, 0);
+        list.addView(none);
     }
 
     private void section(String label, List<App> section) {
@@ -205,23 +437,65 @@ public final class TouchAppsActivity extends Activity {
         icon.setImageDrawable(app.icon);
         cell.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
         TextView name = new TextView(this);
-        name.setText(app.label); name.setTextSize(17); name.setTextColor(primary);
+        // The package after the name, smaller and gray (user request); built-in choices have none.
+        android.text.SpannableStringBuilder title = new android.text.SpannableStringBuilder(app.label);
+        if (app.name != null) {
+            int start = title.length();
+            title.append("  ").append(app.name);
+            title.setSpan(new android.text.style.RelativeSizeSpan(0.75f), start, title.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            title.setSpan(new android.text.style.ForegroundColorSpan(secondary), start, title.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        name.setText(title); name.setTextSize(17); name.setTextColor(primary);
         name.setSingleLine(true); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setPadding(dp(16), 0, dp(12), 0);
         cell.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Switch toggle = new Switch(this);
-        toggle.setChecked(chosen.contains(app.name));
-        toggle.setClickable(false); toggle.setFocusable(false); // the whole cell toggles
-        cell.addView(toggle);
+        if (pick == PICK_ROTATION) {
+            TextView value = new TextView(this);
+            value.setText(rotationLabel(app)); value.setTextSize(15); value.setTextColor(secondary);
+            cell.addView(value);
+            cell.setContentDescription(app.label);
+            cell.setOnClickListener(v -> rotationDialog(app, value));
+            return cell;
+        }
+        CompoundButton mark = pick != 0 ? new RadioButton(this) : new Switch(this);
+        mark.setChecked(pick != 0 ? isCurrent(app) : chosen.contains(app.name));
+        mark.setClickable(false); mark.setFocusable(false); // the whole cell toggles
+        cell.addView(mark);
         cell.setContentDescription(app.label);
         cell.setOnClickListener(v -> {
+            if (pick != 0) { choose(app); return; }
             boolean now = !chosen.contains(app.name);
             if (now) chosen.add(app.name); else chosen.remove(app.name);
-            toggle.setChecked(now);
+            mark.setChecked(now);
             preferences.edit().putStringSet(BarService.TOUCH_APPS, new HashSet<>(chosen)).apply();
             BarService.refreshConfiguration();
         });
         return cell;
+    }
+
+    /** The current choice: its exact component, or (after an app update renamed its launcher activity) its package. */
+    private boolean isCurrent(App app) {
+        return app.key.equals(current) || (app.name != null && current.startsWith(app.name + "/"));
+    }
+
+    /** Single choice: saved as SetupActivity's dialog did, then back to the settings screen. */
+    private void choose(App app) {
+        SharedPreferences.Editor edit = preferences.edit();
+        if (pick == PICK_POWER || pick == PICK_BRIDGE) {
+            String target = pick == PICK_POWER ? BarService.POWER_TARGET : BarService.BRIDGE_TARGET;
+            String label = pick == PICK_POWER ? BarService.POWER_TARGET_LABEL : BarService.BRIDGE_TARGET_LABEL;
+            // Gemini variants stay explicit so each trigger keeps its own lock policy; Bridge Search is the default.
+            if (pick == PICK_BRIDGE && GoogleAction.SEARCH.equals(app.key)) edit.remove(target).remove(label);
+            else edit.putString(target, app.key).putString(label, app.label);
+        } else if (pick == PICK_DOUBLE) {
+            if (KEY_NONE.equals(app.key)) edit.remove(BarService.POWER_DOUBLE_TARGET).remove(BarService.POWER_DOUBLE_LABEL);
+            else edit.putString(BarService.POWER_DOUBLE_TARGET, app.key).putString(BarService.POWER_DOUBLE_LABEL, app.label);
+        } else if (KEY_CTS.equals(app.key)) edit.remove(MainActivity.TARGET_COMPONENT).remove(MainActivity.TARGET_LABEL);
+        else edit.putString(MainActivity.TARGET_COMPONENT, app.key).putString(MainActivity.TARGET_LABEL, app.label);
+        edit.apply();
+        if (pick == PICK_DOUBLE) BarService.refreshConfiguration();
+        setResult(RESULT_OK);
+        finish();
     }
 
     private int rippleId() {
@@ -237,4 +511,14 @@ public final class TouchAppsActivity extends Activity {
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    /** text with every occurrence of each word in bold (user request: the key words of the rotation descriptions). */
+    static CharSequence bold(CharSequence text, String... words) {
+        android.text.SpannableStringBuilder marked = new android.text.SpannableStringBuilder(text);
+        String plain = text.toString();
+        for (String word : words)
+            for (int at = plain.indexOf(word); at >= 0; at = plain.indexOf(word, at + word.length()))
+                marked.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), at, at + word.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return marked;
+    }
 }

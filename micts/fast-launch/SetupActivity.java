@@ -25,13 +25,15 @@ public final class SetupActivity extends Activity {
     /** ColorOS taskbar switch (system table, 1 on); read only, never written. */
     static final String TASKBAR = "enable_launcher_taskbar";
     private static final int ERROR_COLOR = 0xFFD93025;
-    private TextView status, logStatus, powerStatus, doubleStatus, recentStatus, targetLabel, doubleLabel;
-    private Button startButton;
+    private TextView status, logStatus, powerStatus, doubleStatus, recentStatus, targetLabel, powerTargetLabel, bridgeTargetLabel;
+    private Switch bridgeSwitch;
+    /** 두 번 눌러 앱 열기 → 세부 설정: "OpdCTS Bridge APK: 설치됨 / 미설치" and its 삭제 / 설치 button (user request). */
+    private TextView bridgeApkState, bridgeApkAction;
     private int secondary;
     /** Theme primary text colour with its disabled state, so a disabled slider label looks disabled. */
     private android.content.res.ColorStateList primary;
     private LinearLayout body, warnings, updateBanner, statusCard;
-    private LinearLayout homePage, settingsPage, navTabs;
+    private LinearLayout homePage, toolsPage, settingsPage, navTabs;
     /** Floating tab pill: the sliding recessed well (navWell) under a row of icon tabs (navTabs). */
     private android.widget.FrameLayout navBar;
     private android.view.View navWell;
@@ -40,15 +42,16 @@ public final class SetupActivity extends Activity {
     private int pageColor, cardColor, fieldColor;
     private ScrollView pageScroll;
     private android.widget.ImageView homeTab, settingsTab;
-    private static final String TAB_SETTINGS = "tab_settings";
+    private static final String TAB_PAGE = "tab_page";
+    /** Page order, left to right (also the tab order in the bottom bar). */
+    private static final int HOME = 0, TOOLS = 1, SETTINGS = 2, PAGES = 3;
     private Switch autoUpdateSwitch;
     /** Where text/toggle/button add views: body, or the current settings card opened by section(). */
     private LinearLayout section;
     private SharedPreferences preferences;
-    /** Touch-area fold: the preview switch state before the fold opened; non-null exactly while the fold is open. */
-    private Boolean previewBeforeFold;
-    private boolean autoPreview;
-    private Switch areaSwitch, recentSwitch, bootSwitch, powerSwitch, lockedSwitch, doubleSwitch, overlaySwitch;
+    /** The whole 터치 영역 block: shown only with 하단 영역 인식 (refresh). */
+    private LinearLayout touchAreaBlock;
+    private Switch runSwitch, areaSwitch, recentSwitch, bootSwitch, powerSwitch, overlaySwitch;
     private RadioGroup modeGroup;
     private int touchId, colorId;
     private boolean waitingAccessibility;
@@ -60,36 +63,70 @@ public final class SetupActivity extends Activity {
     private static final String COMPACT = "compact_ui";
     private final java.util.List<android.view.View> details = new java.util.ArrayList<>();
     private static final String EXPERIMENTAL = "experimental";
-    private android.widget.FrameLayout detailToggle;
+    /** One Detail / Compact switch per page title (홈, 도구, 설정; user request), all showing the same setting. */
+    private final java.util.List<android.widget.FrameLayout> detailToggles = new java.util.ArrayList<>();
+    private final java.util.List<TextView> detailKnobs = new java.util.ArrayList<>();
     /** The Detail / Compact bubble on screen, replaced on the next switch. */
     private android.widget.PopupWindow modeTip;
-    private TextView detailKnob;
     private int accent;
 
     private void showDetails() {
         boolean compact = preferences.getBoolean(COMPACT, true);
         for (android.view.View view : details) view.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
-        android.graphics.drawable.GradientDrawable knob = new android.graphics.drawable.GradientDrawable();
         // Detail: theme accent (the switches' color) on the right; Compact: the screen's secondary gray on the left.
         int fill = compact ? secondary : accent;
-        knob.setColor(fill);
-        knob.setCornerRadius(dp(13));
-        // Dark theme turns the accent and gray light: pick the label color from the fill so it stays readable.
-        detailKnob.setTextColor(android.graphics.Color.luminance(fill) > 0.45f ? 0xFF1F1F24 : 0xFFFFFFFF);
-        detailKnob.setBackground(knob);
-        detailKnob.setText(compact ? "Compact" : "Detail");
-        ((android.widget.FrameLayout.LayoutParams) detailKnob.getLayoutParams()).gravity =
-            (compact ? android.view.Gravity.START : android.view.Gravity.END) | android.view.Gravity.CENTER_VERTICAL;
-        detailKnob.requestLayout();
-        detailToggle.setContentDescription(compact ? "간단히 보기 켜짐, 눌러서 설명 모두 보기" : "설명 모두 보기 켜짐, 눌러서 간단히 보기");
+        for (int i = 0; i < detailKnobs.size(); i++) {
+            TextView detailKnob = detailKnobs.get(i);
+            android.graphics.drawable.GradientDrawable knob = new android.graphics.drawable.GradientDrawable();
+            knob.setColor(fill);
+            knob.setCornerRadius(dp(13));
+            // Dark theme turns the accent and gray light: pick the label color from the fill so it stays readable.
+            detailKnob.setTextColor(android.graphics.Color.luminance(fill) > 0.45f ? 0xFF1F1F24 : 0xFFFFFFFF);
+            detailKnob.setBackground(knob);
+            detailKnob.setText(compact ? "Compact" : "Detail");
+            ((android.widget.FrameLayout.LayoutParams) detailKnob.getLayoutParams()).gravity =
+                (compact ? android.view.Gravity.START : android.view.Gravity.END) | android.view.Gravity.CENTER_VERTICAL;
+            detailKnob.requestLayout();
+            detailToggles.get(i).setContentDescription(compact ? "간단히 보기 켜짐, 눌러서 설명 모두 보기" : "설명 모두 보기 켜짐, 눌러서 간단히 보기");
+        }
+    }
+
+    /** ON/OFF-style switch: gray outlined capsule, a colored pill with the label on one side (Detail right, Compact left). */
+    private android.widget.FrameLayout detailSwitch() {
+        android.widget.FrameLayout detailToggle = new android.widget.FrameLayout(this);
+        android.graphics.drawable.GradientDrawable capsule = new android.graphics.drawable.GradientDrawable();
+        capsule.setColor(0x00000000);
+        capsule.setStroke(dp(1), secondary); // same thin gray as the rest of the screen
+        capsule.setCornerRadius(dp(16));
+        detailToggle.setBackground(capsule);
+        detailToggle.setPadding(dp(3), dp(3), dp(3), dp(3));
+        TextView detailKnob = new TextView(this);
+        detailKnob.setTextSize(12);
+        detailKnob.setTypeface(null, android.graphics.Typeface.BOLD);
+        detailKnob.setTextColor(0xFFFFFFFF);
+        detailKnob.setGravity(android.view.Gravity.CENTER);
+        detailToggle.addView(detailKnob, new android.widget.FrameLayout.LayoutParams(dp(66), dp(26)));
+        detailToggle.setOnClickListener(v -> {
+            boolean compact = !preferences.getBoolean(COMPACT, true);
+            preferences.edit().putBoolean(COMPACT, compact).apply();
+            showDetails();
+            // Same bubble as the (i) marks (user request): names the view just switched to.
+            if (modeTip != null) modeTip.dismiss();
+            android.widget.PopupWindow tip = showTip(v, compact ? "깔끔한 버전" : "자세한 버전", 0xA8);
+            modeTip = tip;
+            v.postDelayed(tip::dismiss, 2_000); // brief notice, unlike the (i) bubbles (user request)
+        });
+        detailToggles.add(detailToggle);
+        detailKnobs.add(detailKnob);
+        return detailToggle;
     }
 
     /** Orientation badge of the touch area section: blue while the area is used, grey in native mode. */
     private TextView facing;
     private final android.graphics.drawable.GradientDrawable facingBox = new android.graphics.drawable.GradientDrawable();
-    private Slider holdSlider, settleSlider;
+    private Slider holdSlider;
     private final BroadcastReceiver serviceState = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { refresh(); }
+        @Override public void onReceive(Context context, Intent intent) { refresh(); checkBridgeInstallResult(); }
     };
     /**
      * Foreground-only (onStart..onStop): picks up the ColorOS gesture-bar or taskbar switch, or an ADB change, while this
@@ -106,6 +143,7 @@ public final class SetupActivity extends Activity {
         if (state == null && dimTilePressed(getIntent())) { finishAndRemoveTask(); return; }
         preferences = getSharedPreferences("bar", MODE_PRIVATE);
         waitingAutoStart = state != null && state.getBoolean(WAITING_AUTO_START);
+        waitingRelatedStart = state != null && state.getBoolean(WAITING_RELATED_START);
         // Hidden from recents by the task flag, not the manifest: a manifest excludeFromRecents makes ColorOS drop "잠금"
         // from the card menu even while the card is shown (device), so the user could not lock the app.
         applyRecentVisibility();
@@ -122,14 +160,19 @@ public final class SetupActivity extends Activity {
         section = body;
         int pad = dp(20);
         body.setPadding(pad, pad, pad, dp(120)); // room below the last card for the floating tab bar
-        // Two pages (user request): 홈 = status and launch options, 설정 = 업데이트, 알림, 고급; a bottom bar switches them.
+        // Three pages (user request): 홈 = status and launch options, 도구 = 호환성 개선, 편의 기능, 시스템 설정, 실험적 기능, 초기화,
+        // 설정 = 연동, 알림, 업데이트; a bottom bar switches them.
         homePage = body;
+        toolsPage = new LinearLayout(this);
+        toolsPage.setOrientation(LinearLayout.VERTICAL);
+        toolsPage.setPadding(pad, pad, pad, dp(120));
         settingsPage = new LinearLayout(this);
         settingsPage.setOrientation(LinearLayout.VERTICAL);
         settingsPage.setPadding(pad, pad, pad, dp(120));
         LinearLayout pages = new LinearLayout(this);
         pages.setOrientation(LinearLayout.VERTICAL);
         pages.addView(homePage);
+        pages.addView(toolsPage);
         pages.addView(settingsPage);
         pageScroll = new ScrollView(this);
         pageScroll.addView(pages);
@@ -151,12 +194,13 @@ public final class SetupActivity extends Activity {
             return insets;
         });
         setContentView(root);
+        darkBarIcons(getWindow(), !night);
         android.content.res.TypedArray colors = obtainStyledAttributes(new int[]{android.R.attr.textColorSecondary, android.R.attr.textColorPrimaryDisableOnly, android.R.attr.colorAccent});
         secondary = colors.getColor(0, 0xFF808080);
         primary = colors.getColorStateList(1);
         accent = colors.getColor(2, 0xFF4A5A8E);
         colors.recycle();
-        buildNavBar(state != null && state.getBoolean(TAB_SETTINGS, false));
+        buildNavBar(state == null ? HOME : state.getInt(TAB_PAGE, HOME));
         // Title row: app name on the left, the Detail / Compact switch for the card descriptions at the right end.
         TextView title = text(getApplicationInfo().loadLabel(getPackageManager()).toString(), 30);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -166,31 +210,7 @@ public final class SetupActivity extends Activity {
         header.setPadding(dp(4), dp(28), 0, 0); // large title with room above it
         header.setGravity(android.view.Gravity.CENTER_VERTICAL);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        // ON/OFF-style switch: gray outlined capsule, a colored pill with the label on one side (Detail right, Compact left).
-        detailToggle = new android.widget.FrameLayout(this);
-        android.graphics.drawable.GradientDrawable capsule = new android.graphics.drawable.GradientDrawable();
-        capsule.setColor(0x00000000);
-        capsule.setStroke(dp(1), secondary); // same thin gray as the rest of the screen
-        capsule.setCornerRadius(dp(16));
-        detailToggle.setBackground(capsule);
-        detailToggle.setPadding(dp(3), dp(3), dp(3), dp(3));
-        detailKnob = new TextView(this);
-        detailKnob.setTextSize(12);
-        detailKnob.setTypeface(null, android.graphics.Typeface.BOLD);
-        detailKnob.setTextColor(0xFFFFFFFF);
-        detailKnob.setGravity(android.view.Gravity.CENTER);
-        detailToggle.addView(detailKnob, new android.widget.FrameLayout.LayoutParams(dp(66), dp(26)));
-        detailToggle.setOnClickListener(v -> {
-            boolean compact = !preferences.getBoolean(COMPACT, true);
-            preferences.edit().putBoolean(COMPACT, compact).apply();
-            showDetails();
-            // Same bubble as the (i) marks (user request): names the view just switched to.
-            if (modeTip != null) modeTip.dismiss();
-            android.widget.PopupWindow tip = showTip(v, compact ? "깔끔한 버전" : "자세한 버전", 0xA8);
-            modeTip = tip;
-            v.postDelayed(tip::dismiss, 2_000); // brief notice, unlike the (i) bubbles (user request)
-        });
-        header.addView(detailToggle, new LinearLayout.LayoutParams(dp(108), dp(32)));
+        header.addView(detailSwitch(), new LinearLayout.LayoutParams(dp(108), dp(32)));
         body.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView tagline = text("하단 중앙을 길게 눌러 선택한 앱을 엽니다.", 16);
         tagline.setTextColor(secondary);
@@ -223,7 +243,7 @@ public final class SetupActivity extends Activity {
         LinearLayout card = card();
         card.setPadding(dp(16), dp(2), dp(16), dp(2));
         card.setOnClickListener(v -> showAttempts());
-        // Display order; refresh() hides the rows of features that are off (and their dividers).
+        // Fixed summary slots: inactive features keep their row and divider.
         statusCard = card;
         logStatus = cardRow(card, false);
         status = cardRow(card, true);
@@ -233,10 +253,21 @@ public final class SetupActivity extends Activity {
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardParams.topMargin = dp(8); cardParams.bottomMargin = dp(12);
         body.addView(card, cardParams);
-        startButton = button("사용 시작", this::begin);
-        button("끄기", () -> { BarService.stop(this); refresh(); });
-
-        section("실행 방식");
+        section = body;
+        button("기본 어시스턴트 설정", () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS));
+                Toast.makeText(this, "디지털 어시스턴트 앱을\nGoogle로 선택해주세요.", Toast.LENGTH_LONG).show();
+            }
+            catch (ActivityNotFoundException unavailable) {
+                Toast.makeText(this, "설정 → 앱 → 기본 앱에서\n디지털 어시스턴트를 Google로 선택해주세요.", Toast.LENGTH_LONG).show();
+                startActivity(freshSettings(Settings.ACTION_SETTINGS));
+            }
+        });
+        button("Google 음성 연결 다시 시작", this::repairVoice);
+        section("하단 실행");
+        runSwitch = toggle("길게 눌러 앱 열기", BarService.enabled(this), (view, checked) -> runChanged(checked));
+        divider(section);
         modeGroup = new RadioGroup(this);
         RadioButton touch = phrase(new RadioButton(this)), color = phrase(new RadioButton(this));
         touchId = android.view.View.generateViewId(); colorId = android.view.View.generateViewId();
@@ -255,74 +286,45 @@ public final class SetupActivity extends Activity {
             + "3버튼 탐색에서는 홈 버튼을 길게 누르면 됩니다.\n"
             + "3버튼 탐색에서 하단 영역 인식을 쓰면 터치 영역이 최근 앱 버튼을 가릴 수 있습니다.\n"
             + "그때는 '터치 영역 설정'에서 위치를 옮겨주세요.\n"
-            + "앱을 삭제하기 전에는 '끄기'를 먼저 눌러 제스처 설정을 되돌려주세요.", 14);
+            + "앱을 삭제하기 전에는 도구 → 초기화 → '앱 삭제 전 되돌리기'를 눌러 제스처 설정을 되돌려주세요.", 14);
         // 연결 앱 lives under 실행 방식 (user request): what the bottom opens belongs with how it is triggered.
         divider(section);
         TextView targetTitle = text("연결 앱", 16);
         targetTitle.setTypeface(null, android.graphics.Typeface.BOLD);
         targetLabel = text("", 18);
         button("앱 선택", this::chooseApp);
-        text("기본값은 서클 투 서치 빠른 실행입니다.\n다른 앱을 고르면 그 앱이 바로 열립니다.", 14);
+        text("기본값은 서클 투 서치 빠른 실행입니다.\n'구글 기능'에서 Gemini Assistant, 음성 검색 등도 고를 수 있습니다.\n다른 앱을 고르면 그 앱이 바로 열립니다.", 14);
         divider(section);
         text("서클 투 서치를 쓰려면 기본 디지털 어시스턴트를 Google로 선택해주세요.\n"
             + "MiCTS는 필요 없습니다. 설치되어 있으면 직접 실행이 실패할 때만 씁니다.", 14);
-        button("기본 어시스턴트 설정", () -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS));
-                Toast.makeText(this, "디지털 어시스턴트 앱을\nGoogle로 선택해주세요.", Toast.LENGTH_LONG).show();
-            }
-            catch (ActivityNotFoundException unavailable) {
-                Toast.makeText(this, "설정 → 앱 → 기본 앱에서\n디지털 어시스턴트를 Google로 선택해주세요.", Toast.LENGTH_LONG).show();
-                startActivity(freshSettings(Settings.ACTION_SETTINGS));
-            }
-        });
 
         // 터치 영역 lives under 연결 앱 in the 실행 방식 card (user request): 실행 방식 / 연결 앱 / 터치 영역 in one card.
+        // The whole block shows only with 하단 영역 인식 (refresh) and folds as one (user request); inside it, 터치 영역 설정
+        // appears exactly while 인식 영역 표시 is on.
+        LinearLayout runSection = section;
+        touchAreaBlock = new LinearLayout(this);
+        touchAreaBlock.setOrientation(LinearLayout.VERTICAL);
+        runSection.addView(touchAreaBlock, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        section = touchAreaBlock;
         divider(section);
-        TextView areaHeading = text("터치 영역", 16);
-        areaHeading.setTypeface(null, android.graphics.Typeface.BOLD);
-        areaSwitch = toggle("인식 영역 표시", preferences.getBoolean("show_area", false), (view, checked) -> {
-            // The fold's automatic on/off is not saved (the switch is locked while the fold is open).
-            if (!autoPreview) preferences.edit().putBoolean("show_area", checked).apply();
-            BarService.showPreview(checked);
-        });
-        text("하단 영역 인식의 실제 범위를 파란색으로 보여줍니다.\n설정 화면을 벗어나면 다시 투명해집니다.", 14);
-        divider(section);
-        boolean landscape = landscape();
-        int[] screen = screenDp();
-        // Collapsed on every open (user request), like 고급; the title row toggles it. Sliders are built into the box.
-        TextView areaTitle = text("터치 영역 설정", 16);
-        areaTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        section.removeView(areaTitle);
-        LinearLayout areaRow = new LinearLayout(this);
-        areaRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        areaRow.setMinimumHeight(dp(48));
-        areaRow.addView(areaTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView areaToggle = phrase(new TextView(this));
-        areaToggle.setTextSize(14); areaToggle.setTextColor(secondary);
-        areaToggle.setPadding(dp(12), 0, 0, 0);
-        areaRow.addView(areaToggle);
-        section.addView(areaRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        section = foldBox("터치 영역", false);
         LinearLayout areaBox = new LinearLayout(this);
         areaBox.setOrientation(LinearLayout.VERTICAL);
-        section.addView(areaBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        Runnable showArea = () -> areaToggle.setText(areaBox.getVisibility() == android.view.View.VISIBLE ? "접기 ▴" : "펼치기 ▾");
-        areaBox.setVisibility(android.view.View.GONE);
-        showArea.run();
-        areaRow.setOnClickListener(v -> {
-            boolean open = areaBox.getVisibility() != android.view.View.VISIBLE;
-            areaBox.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
-            showArea.run();
-            // Opening shows the area and locks the switch (user request); closing unlocks it and puts back the earlier state.
-            autoPreview = true;
-            try {
-                if (open) { previewBeforeFold = areaSwitch.isChecked(); areaSwitch.setChecked(true); }
-                else if (previewBeforeFold != null) { areaSwitch.setChecked(previewBeforeFold); previewBeforeFold = null; }
-            } finally { autoPreview = false; }
-            areaSwitch.setEnabled(!BarService.nativeMode(this) && previewBeforeFold == null);
+        boolean showArea = preferences.getBoolean("show_area", false);
+        areaBox.setVisibility(showArea ? android.view.View.VISIBLE : android.view.View.GONE);
+        areaSwitch = toggle("인식 영역 표시", showArea, (view, checked) -> {
+            preferences.edit().putBoolean("show_area", checked).apply();
+            BarService.showPreview(checked);
+            areaBox.setVisibility(checked ? android.view.View.VISIBLE : android.view.View.GONE);
         });
-        LinearLayout areaSection = section;
+        text("하단 영역 인식의 실제 범위를 파란색으로 보여줍니다.\n켜면 아래에 터치 영역 설정이 나타납니다.\n설정 화면을 벗어나면 다시 투명해집니다.", 14);
+        section.addView(areaBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boolean landscape = landscape();
+        int[] screen = screenDp();
         section = areaBox;
+        divider(section);
+        TextView areaTitle = text("터치 영역 설정", 16);
+        areaTitle.setTypeface(null, android.graphics.Typeface.BOLD);
         // Which value set the sliders edit; the activity is recreated on rotation, so this always matches.
         facing = text((landscape ? "가로" : "세로") + " 화면 값을 조절하는 중", 16);
         facing.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -373,47 +375,65 @@ public final class SetupActivity extends Activity {
             showTuning();
             Toast.makeText(this, "위치·크기와 인식 시간을\n기본값으로 되돌렸습니다.", Toast.LENGTH_SHORT).show();
         });
-        section = areaSection;
+        section = runSection;
 
         section("전원 버튼");
-        powerSwitch = toggle("전원 버튼 길게 눌러 Gemini Assistant 열기", BarService.power(this), (view, checked) -> {
+        powerSwitch = toggle("길게 눌러 앱 열기", BarService.power(this), (view, checked) -> {
             if (syncing) return;
             BarService.setPower(this, checked);
             if (checked) approveIfNeeded();
             refresh();
         });
-        text("Gemini 앱 전체 화면 대신 Gemini Assistant 창을 엽니다.\n"
+        text("선택한 구글 기능을 엽니다. 기본값은 Gemini Assistant 창입니다.\n"
             + "하단 실행 방식과 따로 켜고 끌 수 있습니다.\n"
             + "필요한 것: 접근성, 기기 로그 권한,\n"
             + "ColorOS의 '전원 버튼으로 음성 비서 호출' 설정", 14);
+        // App selection stays in a foldable sub-list, collapsed on every open.
+        LinearLayout powerSection = section;
+        section = foldBox("세부 설정", true);
+        // App selection includes the two Gemini lock policies under Google actions.
+        powerTargetLabel = text("", 16);
+        button("앱 선택", () -> choose(TouchAppsActivity.PICK_POWER));
+        section = powerSection;
+        // 두 번 눌러 앱 열기 (user request): ColorOS's own double press through the Power Bridge, no device log.
+        // On/off is the bridge's quick-start flag, which the system reads (qa/power-wallet-20261202): no Shizuku or ADB.
         divider(section);
-        lockedSwitch = toggle("잠금 화면에서 Gemini Assistant 호출", BarService.lockedAssist(this), (view, checked) -> {
-            if (syncing) return;
-            BarService.setLockedAssist(this, checked);
-            refresh();
-        });
-        text("화면이 꺼졌거나 잠겨 있어도 전원 버튼으로 Gemini Assistant를 엽니다.\n"
-            + "잠긴 상태에서는 화면 내용과 스크린샷을 보내지 않습니다.\n"
-            + "Gemini의 잠금 화면 설정이 필요할 수 있습니다.\n"
-            + "재부팅 후에는 첫 잠금 해제와 기기 로그 승인 뒤부터 동작합니다.", 14);
+        LinearLayout bridgeRow = new LinearLayout(this);
+        bridgeRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        bridgeRow.setMinimumHeight(dp(56));
+        TextView bridgeName = phrase(new TextView(this));
+        bridgeName.setText("두 번 눌러 앱 열기"); bridgeName.setTextSize(18); bridgeName.setTextColor(primary);
+        bridgeSwitch = phrase(new Switch(this));
+        bridgeSwitch.setChecked(BarService.bridgeDouble(this));
+        bridgeSwitch.setOnCheckedChangeListener((view, checked) -> { if (!syncing) bridgeDouble(checked); });
+        bridgeName.setOnClickListener(v -> bridgeSwitch.toggle());
+        bridgeRow.addView(bridgeName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bridgeRow.addView(adbBadge(this::bridgeAdbGuide));
+        bridgeRow.addView(bridgeSwitch);
+        section.addView(bridgeRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        text("ColorOS의 전원 버튼 두 번 누르기로 선택한 구글 기능을 엽니다.\n"
+            + "기기 로그, Shizuku, ADB 없이 동작합니다.\n"
+            + "켜져 있는 동안은 두 번째 누름을 기다리느라 한 번 눌렀을 때 화면이 약 0.2초 늦게 꺼집니다.\n"
+            + "OpdCTS Power Bridge 앱이 함께 설치되어 있어야 합니다.\n"
+            + "앱을 삭제하기 전에는 이 기능을 먼저 꺼주세요.", 14);
+        LinearLayout bridgeSection = section;
+        section = foldBox("세부 설정", true);
+        bridgeTargetLabel = text("", 16);
+        button("앱 선택", () -> choose(TouchAppsActivity.PICK_BRIDGE));
         divider(section);
-        settleSlider = slider("Gemini 요청 전 대기", "ms", 0, TouchArea.MAX_SETTLE, 5, false, value -> {
-            preferences.edit().putInt(TouchArea.SETTLE_KEY, value).apply();
-        });
-        text("전원 버튼을 누르면 Google 음성 연결을 다시 잡습니다(약 0.05초).\n"
-            + "그 뒤 이 시간만큼 더 기다렸다가 Gemini Assistant를 요청합니다.\n"
-            + "가끔 뜨지 않으면 늘리고, 더 빨리 뜨게 하려면 줄이세요.\n"
-            + "기본값은 " + TouchArea.SETTLE + "ms입니다.", 14);
-        button("Gemini 대기 기본값으로 되돌리기", () -> {
-            preferences.edit().remove(TouchArea.SETTLE_KEY).apply();
-            showTuning();
-            Toast.makeText(this, "Gemini 요청 전 대기를\n기본값으로 되돌렸습니다.", Toast.LENGTH_SHORT).show();
-        });
-        divider(section);
-        button("Google 음성 연결 다시 시작", this::repairVoice);
-        text("Gemini Assistant가 뜨지 않을 때 눌러주세요.\n"
-            + "선택된 Google 음성 서비스를 약 0.05초 해제했다가 다시 연결합니다.\n"
-            + "보안 설정 쓰기 권한이 있으면 전원 버튼을 누를 때마다 자동으로 실행됩니다.", 14);
+        LinearLayout apkRow = new LinearLayout(this);
+        apkRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        apkRow.setMinimumHeight(dp(48));
+        bridgeApkState = phrase(new TextView(this));
+        bridgeApkState.setTextSize(16); bridgeApkState.setTextColor(primary);
+        apkRow.addView(bridgeApkState, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        apkRow.addView(infoMark("OpdCTS Bridge APK", "두 번 눌러 앱 열기에는 중간에 com.heytap.tas라는 이름의 앱이 필요합니다.\n"
+            + "Bridge 앱으로 해당 호출을 받아서 다른 앱을 연결합니다."));
+        apkRow.addView(new android.view.View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        bridgeApkAction = pill(apkRow, "", () -> { if (PowerDoubleActivity.bridgeInstalled(this)) removeBridge(); else installBridge(); });
+        ((LinearLayout.LayoutParams) bridgeApkAction.getLayoutParams()).rightMargin = 0;
+        section.addView(apkRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        section = bridgeSection;
 
         section("최근 앱");
         recentSwitch = toggle("최근 앱에 표시", preferences.getBoolean("show_recent", false), (view, checked) -> {
@@ -458,16 +478,30 @@ public final class SetupActivity extends Activity {
         divider(section);
         button("접근성 설정", this::openAccessibility);
         button("자동 실행 설정", this::openAutoStart);
+        button("관련 실행 설정", this::openRelatedStart);
+        text("Google을 허용해주세요. 재부팅 직후 Gemini가 더 빨리 열립니다.", 14);
         button("앱 정보와 절전 설정", this::openAppInfo);
         button("최근 앱 정리 제외 설정", this::recentLockPrompt);
         button("설정 닫기", () -> { applyRecentVisibility(); moveTaskToBack(true); });
 
-        body = settingsPage; // 업데이트, 알림, 고급 and the footer live on the 설정 page.
+        body = settingsPage; // 연동, 알림, 업데이트 and the footer live on the 설정 page.
         section = body;
-        TextView settingsTitle = text("설정", 30); // large page title, like the home page's
-        settingsTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        settingsTitle.setTextColor(night ? 0xFFF2F2F2 : 0xFF1C1C1E);
-        settingsTitle.setPadding(dp(4), dp(28), 0, 0);
+        pageTitle("설정");
+        // Shizuku 연동: out of 고급 → 실험적 기능 into its own 연동 section (user request).
+        section("연동");
+        shizukuButton = button("Shizuku 연동", this::shizukuGuide);
+        showShizukuStatus();
+        text("PC 없이 이 기기에서 최초 ADB 설정을 실행합니다.\n"
+            + "Shizuku가 무선 디버깅으로 얻은 권한을 사용합니다.\n"
+            + "단점:\n"
+            + "· Shizuku 앱 설치와 무선 디버깅 연결이 필요합니다.\n"
+            + "· 재부팅하면 Shizuku를 다시 시작해야 합니다.\n"
+            + "· 기기 로그 권한을 받을 때 이 앱이 잠시 종료된 뒤 다시 열립니다.", 14);
+        divider(section);
+        permissionButton = button("권한 상태 확인", this::dependencyCheck);
+        showPermissionStatus();
+        text("부여된 권한, Google·Breeno 상태, 하단 바 관련 시스템 설정을 한 번에 확인합니다.", 14);
+        buildAlerts();
         section("업데이트");
         autoUpdateSwitch = toggle("설정을 열 때 업데이트 자동 확인", preferences.getBoolean(UPDATE_AUTO, true),
             (view, checked) -> preferences.edit().putBoolean(UPDATE_AUTO, checked).apply());
@@ -485,50 +519,169 @@ public final class SetupActivity extends Activity {
         button("업데이트 확인", this::checkUpdate);
         text("Github에서 새로운 버전을 확인합니다.\n"
             + "처음 한 번은 '출처를 알 수 없는 앱 설치'를 허용해야 합니다.\n"
-            + "업데이트 후에는 기기 로그 승인을 다시 해야 합니다."
+            + "업데이트 후에는 기기 로그 승인을 다시 해야 합니다.\n"
             + "기기 정보를 외부로 보내지 않습니다.", 14);
+        LinearLayout settingsBody = body;
+        body = toolsPage; // 호환성 개선, 편의 기능, 시스템 설정, 실험적 기능, 초기화 live on the 도구 page.
+        section = body;
+        pageTitle("도구");
+        buildCompatibility();
+        buildAdvanced();
+        body = settingsBody; // the footer stays at the end of 설정
+        section = body;
+        buildFooter();
+        reopenSetupWindows(state);
+    }
+
+    private Switch touchBarLogSwitch, touchAppsSwitch;
+
+    /**
+     * 도구 → 호환성 개선 (its own card, user request). 하단 영역 인식 + 기기 로그: ColorOS (gesture navigation with the
+     * taskbar) holds touches on the bar and takes a long press itself, so the area fired only on release; this also acts
+     * on the system's long press as the device log shows it (BarService.barGesture).
+     */
+    private void buildCompatibility() {
+        section("호환성 개선");
+        // First item of 호환성 개선 (user request; before: 고급 → 편의 기능, and 추가 설정 on the home page).
+        bootSwitch = toggle("재부팅 후 자동 복구", BootRecovery.active(this), (view, checked) -> {
+            if (syncing) return;
+            if (checked && !BootRecovery.permitted(this)) {
+                setSynced((Switch) view, false);
+                Toast.makeText(this, "보안 설정 쓰기 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.",
+                    Toast.LENGTH_LONG).show();
+                return;
+            }
+            BootRecovery.setActive(this, checked);
+            if (checked) ensureNotificationPermission();
+        });
+        text("재부팅 후 처음 잠금을 풀면 30초간 이 앱의 접근성 연결을 확인합니다.\n"
+            + "접근성 목록에서 이 앱이 빠지면 보안 설정 쓰기 권한으로 최대 두 번 다시 등록합니다. "
+            + "연결에 실패하면 알림을 표시합니다.", 14);
+        divider(section);
+        touchBarLogSwitch = toggle("하단 영역 인식에서 로그 감지 사용", BarService.touchBarLog(this), (view, checked) -> {
+            if (syncing) return;
+            if (checked && !BarService.logsPermitted(this)) {
+                setSynced(touchBarLogSwitch, false);
+                Toast.makeText(this, "기기 로그 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            preferences.edit().putBoolean(BarService.TOUCH_BAR_LOG, checked).apply();
+            BarService.refreshConfiguration();
+            if (checked) approveIfNeeded();
+            refresh();
+        }, "하단 영역 인식이 제대로 동작하지 않을 때 켜주세요");
+        text("하단 영역 인식 방식에서, 시스템이 하단 바 길게 누르기를 먼저 가져가 터치 영역이 반응하지 않을 때도 실행합니다.\n"
+            + "길게 누르면 아무 반응이 없고, 짧게 눌렀다 떼야 열리는 경우에 켜주세요.\n"
+            + "시스템이 인식한 길게 누르기를 기기 로그로 감지합니다.\n"
+            + "단점:\n"
+            + "· 기기 로그 권한과 승인이 필요합니다.\n"
+            + "· 시스템이 길게 누르기를 인식할 때까지(약 0.8초) 눌러야 합니다.\n"
+            + "· 'ColorOS 기본 하단 바' 방식이면 효과가 없습니다.", 14);
+        divider(section);
+        // Moved out of 고급 → 실험적 기능 into this regular card (user request).
+        touchAppsSwitch = toggle("일부 앱에서 하단 영역 인식 강제 사용", BarService.touchAppsOn(this), (view, checked) -> {
+            if (syncing) return;
+            // Same gate as the switch above: app switches are known only from the device log.
+            if (checked && !BarService.logsPermitted(this)) {
+                setSynced(touchAppsSwitch, false);
+                Toast.makeText(this, "기기 로그 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            preferences.edit().putBoolean(BarService.TOUCH_APPS_ON, checked).apply();
+            BarService.refreshConfiguration();
+            if (checked && BarService.touchApps(this).isEmpty()) chooseTouchApps();
+        }, "앱 선택", this::chooseTouchApps);
+        text("ColorOS 기본 하단 바 방식에서, 고른 앱에서만 하단 터치 영역을 씁니다.\n"
+            + "게임 모드에서 바 인식이 안 되는 게임에 쓰세요.\n"
+            + "터치 영역이 떠 있는 동안은 게임 모드가 이 앱을 멈추지 않습니다.\n"
+            + "그래서 게임을 마친 뒤에도 기기 로그 연결이 유지됩니다.\n"
+            + "단점:\n"
+            + "· 기기 로그 연결이 끊겨 있으면 앱 전환을 알 수 없어 동작하지 않습니다.\n"
+            + "· 고른 앱에서는 터치 영역이 화면 하단 일부를 가립니다.\n"
+            + "  위치와 크기는 '터치 영역'에서 바꿀 수 있습니다.\n"
+            + "· 실행 방식이 '하단 영역 인식'이면 효과가 없습니다.", 14);
+        divider(section);
+        actionRow("접근성 경고 끄기", false, "재부팅 시 이미지와 같은 접근성 경고를 뜨지 않게 합니다\n일부 검사 기능이 동작하지 않을 수 있습니다",
+            getResources().getIdentifier("r7c2", "drawable", getPackageName()), this::openAccessibilityWarningSetting);
+    }
+
+    /** ColorOS's own switch; only opens and highlights it, leaving the change to the user. */
+    private void openAccessibilityWarningSetting() {
+        Bundle args = new Bundle();
+        args.putString(":settings:fragment_args_key", "key_phonemanager_service");
+        Intent page = new Intent("oplus.intent.action.settings.STRENGTHEN_SERVICE").setPackage("com.android.settings")
+            .putExtra(":settings:show_fragment_args", args);
+        if (Tweaks.start(this, page))
+            Toast.makeText(this, "태블릿 관리자 개선 서비스를 꺼주세요", Toast.LENGTH_LONG).show();
+        else Toast.makeText(this, "개선 서비스 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+    }
+
+    /** Large page title, laid out like the home page's header, with its own Detail / Compact switch (user request). */
+    private void pageTitle(String label) {
+        TextView title = text(label, 30);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setTextColor(night ? 0xFFF2F2F2 : 0xFF1C1C1E);
+        body.removeView(title);
+        LinearLayout header = new LinearLayout(this);
+        header.setPadding(dp(4), dp(28), 0, 0);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        header.addView(detailSwitch(), new LinearLayout.LayoutParams(dp(108), dp(32)));
+        body.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void buildAlerts() {
         section("알림");
         // Small "테스트" button beside the switch instead of a full-width button (user request).
         islandAlert = toggle("카메라 섬에도 표시", Alerts.wanted(this, Alerts.ISLAND),
             (view, checked) -> alertChanged(Alerts.ISLAND, checked), "테스트", this::testIsland);
-        text("기기 로그와 재부팅 후 접근성 복구 실패 알림을 카메라 옆 캡슐에도 띄웁니다.\n"
+        text("기기 로그와 접근성 연결 알림을 카메라 옆 캡슐에도 띄웁니다.\n"
             + "이 앱 알림 설정에서 '라이브 알림에 라이브 업데이트 표시'를 켜주세요.\n"
-            + "기기 로그 알림은 아래 스위치가 켜져 있을 때 표시됩니다.\n"
+            + "각 알림은 아래 스위치가 켜져 있을 때 표시됩니다.\n"
             + "기기 로그 또는 접근성이 다시 연결되면 해당 알림이 사라집니다.\n"
             + "'테스트'를 누르면 10초간 테스트 알림을 보냅니다.\n"
             + "이 앱이 앞에 있으면 섬이 보이지 않아, 이 화면이 부동창으로 바뀝니다.\n"
             + "창을 누르면 다시 조작할 수 있습니다.", 14);
         divider(section);
         logAlert = toggle("기기 로그 권한이 없을 때 알림 받기", Alerts.wanted(this, Alerts.LOG),
-            (view, checked) -> alertChanged(Alerts.LOG, checked), "알림이 뜨기까지\n최대 60초가 걸릴 수 있습니다.");
-        text("기기 로그가 필요한 옵션(ColorOS 기본 바, 전원 버튼)이 켜져 있을 때 알려줍니다.\n"
+            (view, checked) -> alertChanged(Alerts.LOG, checked), "알림이 뜨기까지 최대 60초가 걸릴 수 있습니다.");
+        text("기기 로그가 필요한 옵션(ColorOS 기본 바, 전원 버튼, 하단 영역 로그 감지, 앱별 화면 회전 등)이 켜져 있을 때 알려줍니다.\n"
             + "· 권한이 없을 때\n"
             + "· 승인되지 않았거나 거부되었을 때\n"
             + "· 연결이 끊겼을 때\n"
             + "알림을 누르면 바로 기기 로그 확인 창이 뜹니다.\n"
             + "ADB 권한이 없을 때는 설정 화면이 열립니다.", 14);
         divider(section);
+        accessibilityAlert = toggle("접근성이 끊겼을 때 알림 받기", Alerts.wanted(this, Alerts.ACCESSIBILITY),
+            (view, checked) -> alertChanged(Alerts.ACCESSIBILITY, checked),
+            "사용 중이던 접근성 연결이 끊긴 상태가 약 3초 동안 유지되면 알려줍니다.");
+        text("접근성을 사용하는 기능이 켜져 있을 때 연결이 끊기거나, 재부팅 후 접근성 복구에 실패하면 알려줍니다.\n"
+            + "알림을 누르면 접근성 설정이 열리며, 다시 연결되면 알림이 사라집니다.\n"
+            + "'접근성 없이 실행' 모드에서는 연결 끊김 알림을 보내지 않습니다.\n"
+            + "앱이 강제 종료된 경우에는 알림이 표시되지 않을 수 있습니다.", 14);
+        divider(section);
         updateAlert = toggle("새로운 업데이트가 있을 때 알림 받기", Alerts.wanted(this, Alerts.UPDATE),
             (view, checked) -> alertChanged(Alerts.UPDATE, checked),
-            "새 버전은 24시간에 한 번 확인합니다.\n알림이 뜨기까지 최대 24시간이\n걸릴 수 있습니다.");
+            "새 버전은 24시간에 한 번 확인합니다.\n알림이 뜨기까지 최대 24시간이 걸릴 수 있습니다.");
         text("24시간에 한 번 GitHub에서 새 버전을 확인합니다.\n"
             + "그때 인터넷이 끊겨 있으면 다음 확인은 24시간 뒤입니다.\n"
             + "같은 버전은 한 번만 알려주며, '베타 버전도 확인' 설정을 따릅니다.", 14);
-        section("고급");
-        LinearLayout advancedCard = section;
-        LinearLayout advancedContent = new LinearLayout(this);
-        advancedContent.setOrientation(LinearLayout.VERTICAL);
-        advancedCard.addView(advancedContent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        section = advancedContent;
-        buildTweaks();
-        // 고급 → 실험적 기능: its own fold below 편의 기능, collapsed on every open (user request); the status card still
-        // shows whether the double press is on. One red box per option, so every risk sits next to its own switch.
-        divider(section);
+    }
+
+    /**
+     * 도구 page below 호환성 개선 (user request): 편의 기능 / 시스템 설정 / 실험적 기능 / 초기화 as their own sections,
+     * replacing the one 고급 card.
+     */
+    private void buildAdvanced() {
+        buildConvenience();
+        buildSystemSettings();
+        // 실험적 기능: collapsed on every open (user request).
+        // One red box per option, so every risk sits next to its own switch.
+        section("실험적 기능");
         LinearLayout experimentalContent = new LinearLayout(this);
         experimentalContent.setOrientation(LinearLayout.VERTICAL);
-        TextView experimentalTitle = text("실험적 기능", 18);
-        experimentalTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        experimentalTitle.setPadding(0, dp(8), 0, dp(2));
+        experimentalContent.setTag(EXPERIMENTAL); // Keep the legacy recovery explanation visible in Compact too.
+        TextView experimentalTitle = text("주의가 필요한 기능입니다", 16);
         section.removeView(experimentalTitle);
         LinearLayout experimentalRow = new LinearLayout(this);
         experimentalRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -548,29 +701,11 @@ public final class SetupActivity extends Activity {
             experimentalContent.setVisibility(experimentalContent.getVisibility() == android.view.View.VISIBLE ? android.view.View.GONE : android.view.View.VISIBLE);
             showExperimental.run();
         });
-        LinearLayout doubleBox = experimentalBox(experimentalContent), overlayBox = experimentalBox(experimentalContent);
-        // 고급 is always open (user request: no 접기/펼치기); its label is a plain one like the other cards'.
-        section = doubleBox;
-        doubleSwitch = toggle("전원 버튼 두 번 눌러 앱 실행", BarService.doublePress(this), (view, checked) -> {
-            if (syncing) return;
-            if (!checked) { BarService.setDoublePress(this, false); refresh(); return; }
-            setSynced(doubleSwitch, false); // On only after the risks are accepted below.
-            if (!BootRecovery.permitted(this) || !BarService.logsPermitted(this)) {
-                Toast.makeText(this, "보안 설정 쓰기와 기기 로그 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.", Toast.LENGTH_LONG).show();
-                return;
-            }
-            doubleRisks(true);
-        });
-        doubleLabel = text("", 16);
-        button("두 번 누르면 열 앱 선택", () -> chooseApp(true));
-        text("켜면 전원 버튼을 한 번 눌렀을 때 시스템 대신 이 앱이 화면을 끕니다.\n"
-            + "실행할 앱이 '아무것도 하지 않기'이면 전원 버튼은 원래대로 동작합니다.\n"
-            + "단점:\n"
-            + "· 화면이 꺼지기까지 약 0.3초 늦어집니다.\n"
-            + "· 앱이 멈추면 잠시 전원 버튼으로 화면이 꺼지지 않을 수 있습니다.\n"
-            + "앱을 삭제하기 전에는 반드시 이 기능을 먼저 꺼주세요.", 14);
-        button("두 번 누르기 주의사항과 복구 방법", () -> doubleRisks(false));
-        section = overlayBox;
+        section = outlinedFeatureBox(experimentalContent, true);
+        text("이전 버전의 실험적 기능 '전원 버튼 두 번 눌러 앱 실행'을 사용하던 분을 위한 복구 버튼입니다.\n"
+            + "켜둔 채 업데이트한 경우에 아래 버튼으로 설정을 복구하세요", 14);
+        button("이전 버전 '전원 버튼 두 번 눌러 앱 실행' 복구", this::restoreLegacyPower);
+        section = experimentalBox(experimentalContent);
         overlaySwitch = toggle("접근성 없이 실행", BarService.overlayMode(this), (view, checked) -> {
             if (syncing) return;
             if (checked && !Settings.canDrawOverlays(this)) {
@@ -587,40 +722,20 @@ public final class SetupActivity extends Activity {
             + "  최근 앱에서 이 앱 카드를 꼭 잠가주세요.\n"
             + "· 3버튼 탐색에서는 터치 영역을 내비게이션 바 위에 둘 수 없습니다.\n"
             + "  터치 영역을 약 44dp 올리거나 ColorOS 기본 하단 바 방식을 써주세요.\n"
-            + "· '전원 버튼 두 번 눌러 앱 실행'을 쓸 수 없습니다.\n"
             + "· 재부팅 후 앱이 스스로 시작하므로, '자동 실행'이 꼭 켜져 있어야 합니다.\n"
             + "켜면 접근성에서 이 앱을 자동으로 끄고, 끄면 다시 켭니다.\n"
             + "보안 설정 쓰기 권한이 없으면 접근성 설정을 직접 바꿔주세요.", 14);
-        section = experimentalBox(experimentalContent);
-        TextView compatTitle = text("호환성 개선", 16);
-        compatTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        compatTitle.setPadding(0, dp(12), 0, 0);
-        toggle("빠른 복구", BarService.fastRecover(this),
-            (view, checked) -> preferences.edit().putBoolean(BarService.FAST_RECOVER, checked).apply());
-        text("게임 등으로 기기 로그 연결이 끊기면 승인 창을 바로 띄웁니다.\n"
-            + "잠금이 풀린 화면에서만, 부팅마다 최대 5번까지 띄웁니다.\n"
-            + "단점:\n"
-            + "· 게임을 끝내자마자 승인 창이 갑자기 나타날 수 있습니다.\n"
-            + "· 승인은 매번 직접 눌러야 합니다.", 14);
-        toggle("일부 앱에서 하단 영역 인식 강제 사용", BarService.touchAppsOn(this), (view, checked) -> {
-            preferences.edit().putBoolean(BarService.TOUCH_APPS_ON, checked).apply();
-            BarService.refreshConfiguration();
-            if (checked && BarService.touchApps(this).isEmpty()) chooseTouchApps();
-        }, "앱 선택", this::chooseTouchApps);
-        text("ColorOS 기본 하단 바 방식에서, 고른 앱에서만 하단 터치 영역을 씁니다.\n"
-            + "게임 모드에서 바 인식이 안 되는 게임에 쓰세요.\n"
-            + "터치 영역이 떠 있는 동안은 게임 모드가 이 앱을 멈추지 않습니다.\n"
-            + "그래서 게임을 마친 뒤에도 기기 로그 연결이 유지됩니다.\n"
-            + "단점:\n"
-            + "· 기기 로그 연결이 끊겨 있으면 앱 전환을 알 수 없어 동작하지 않습니다.\n"
-            + "· 고른 앱에서는 터치 영역이 화면 하단 일부를 가립니다.\n"
-            + "  위치와 크기는 '터치 영역'에서 바꿀 수 있습니다.\n"
-            + "· 실행 방식이 '하단 영역 인식'이면 효과가 없습니다.", 14);
-        // Last item of 고급, below 실험적 기능 too (user request).
-        section = advancedContent;
-        divider(section);
+        // 초기화: the last section of the page (user request).
+        section("초기화");
         button("모든 설정 초기화", this::resetPrompt);
         text("권한과 기기 로그 승인은 그대로 두고, 설정만 처음 상태로 되돌립니다.", 14);
+        divider(section);
+        button("앱 삭제 전 되돌리기", this::uninstallPrompt);
+        text("이 앱이 바꾼 하단 바 제스처, 전원 버튼, 화면 회전 설정을 원래대로 되돌린 뒤 앱 정보 화면을 엽니다.\n"
+            + "앱은 삭제될 때 스스로 되돌릴 수 없으므로, 삭제하기 전에 눌러주세요.", 14);
+    }
+
+    private void buildFooter() {
         section = body; // Footer sits below the cards.
         text("상태 알림 없이 실행됩니다. 선택한 방식으로 연결 앱을 엽니다.\n화면 내용 읽기와 캡처는 사용하지 않습니다.", 14)
             .setPadding(0, dp(16), 0, dp(9));
@@ -642,7 +757,7 @@ public final class SetupActivity extends Activity {
     static final String UPDATE_BETA = "update_beta";
     private static final String UPDATE_AUTO = "update_auto";
 
-    private Switch logAlert, updateAlert, islandAlert;
+    private Switch logAlert, updateAlert, islandAlert, accessibilityAlert;
     private static final int NOTIFY_REQUEST = 41;
     private static final int FIRST_NOTIFY_REQUEST = 42, FIRST_LIVE_REQUEST = 43;
     private static final String FIRST_ALERTS_ASKED = "first_alerts_asked";
@@ -651,6 +766,7 @@ public final class SetupActivity extends Activity {
     private void alertChanged(String key, boolean checked) {
         if (syncing) return;
         preferences.edit().putBoolean(key, checked).apply();
+        if (Alerts.ACCESSIBILITY.equals(key) && !checked) Alerts.accessibilityRestored(this);
         Alerts.scheduleUpdateCheck(this);
         if (!checked) return;
         // The capsule also needs this app's Live Updates switch (ColorOS: off by default); open it when it is off.
@@ -665,6 +781,22 @@ public final class SetupActivity extends Activity {
         else if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) openNotificationSettings();
     }
 
+    private static final String FIRST_BACKGROUND_ASKED = "first_background_prompted";
+
+    /**
+     * First launch (once per app data): Android's "allow background activity" prompt while the app is still
+     * battery-optimized; the alert prompts follow when this screen resumes. True while the prompt is being shown.
+     */
+    private boolean requestFirstBackground() {
+        if (preferences == null || isFinishing() || preferences.getBoolean(FIRST_BACKGROUND_ASKED, false)) return false;
+        preferences.edit().putBoolean(FIRST_BACKGROUND_ASKED, true).apply();
+        if (getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) return false;
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) { return false; }
+    }
+
     private void requestFirstAlerts() {
         if (preferences == null || isFinishing() || Build.VERSION.SDK_INT < 33
                 || preferences.getBoolean(FIRST_ALERTS_ASKED, false)) return;
@@ -673,7 +805,8 @@ public final class SetupActivity extends Activity {
             android.content.pm.PackageInfo install = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (install.firstInstallTime != install.lastUpdateTime) return;
         } catch (PackageManager.NameNotFoundException unavailable) { return; }
-        if (preferences.contains(Alerts.LOG) || preferences.contains(Alerts.UPDATE) || preferences.contains(Alerts.ISLAND)) return;
+        if (preferences.contains(Alerts.LOG) || preferences.contains(Alerts.UPDATE) || preferences.contains(Alerts.ISLAND)
+                || preferences.contains(Alerts.ACCESSIBILITY)) return;
         if (getSystemService(NotificationManager.class).areNotificationsEnabled()) enableFirstAlerts();
         else if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, FIRST_NOTIFY_REQUEST);
@@ -681,7 +814,8 @@ public final class SetupActivity extends Activity {
 
     private void enableFirstAlerts() {
         if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) return;
-        preferences.edit().putBoolean(Alerts.LOG, true).putBoolean(Alerts.UPDATE, true).apply();
+        preferences.edit().putBoolean(Alerts.LOG, true).putBoolean(Alerts.UPDATE, true)
+            .putBoolean(Alerts.ACCESSIBILITY, true).apply();
         Alerts.scheduleUpdateCheck(this);
         if (Alerts.islandAllowed(this)) preferences.edit().putBoolean(Alerts.ISLAND, true).apply();
         else if (Build.VERSION.SDK_INT >= 36) {
@@ -717,6 +851,7 @@ public final class SetupActivity extends Activity {
             preferences.edit().putBoolean(Alerts.ISLAND, true).apply();
             syncAlertSwitches();
         }
+        // A double-press target was picked (TouchAppsActivity): as the former dialog did, ask for log approval if needed.
     }
 
     /** Demo: a short-lived test notice in the camera island; sends the user to whatever is still missing first. */
@@ -796,10 +931,13 @@ public final class SetupActivity extends Activity {
             return;
         }
         if (request != NOTIFY_REQUEST || (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)) return;
-        // Denied: the alerts cannot be shown, so both switch back off. Once Android stops asking, send the user to settings.
-        preferences.edit().putBoolean(Alerts.LOG, false).putBoolean(Alerts.UPDATE, false).putBoolean(Alerts.ISLAND, false).apply();
+        // Denied: the alerts cannot be shown, so their switches turn off. Once Android stops asking, open settings.
+        preferences.edit().putBoolean(Alerts.LOG, false).putBoolean(Alerts.UPDATE, false).putBoolean(Alerts.ISLAND, false)
+            .putBoolean(Alerts.ACCESSIBILITY, false).apply();
+        Alerts.accessibilityRestored(this);
         Alerts.scheduleUpdateCheck(this);
         setSynced(logAlert, false);
+        setSynced(accessibilityAlert, false);
         setSynced(updateAlert, false);
         setSynced(islandAlert, false);
         if (!shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) openNotificationSettings();
@@ -1058,6 +1196,18 @@ public final class SetupActivity extends Activity {
         parent.addView(view, params);
     }
 
+    /**
+     * Status and navigation bar icons dark on the light page (user report: the clock was white on light gray in light
+     * mode; the DeviceDefault theme leaves them light). Dark mode keeps them light.
+     */
+    static void darkBarIcons(android.view.Window window, boolean dark) {
+        android.view.WindowInsetsController bars = window.getInsetsController();
+        if (bars == null) return;
+        int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        bars.setSystemBarsAppearance(dark ? mask : 0, mask);
+    }
+
     /** Korean wraps per character by default ("기기 로그 / 로"); phrase style keeps words together (Android 13+). */
     private static <T extends TextView> T phrase(T view) {
         if (Build.VERSION.SDK_INT >= 33) view.setLineBreakWordStyle(android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE);
@@ -1076,11 +1226,13 @@ public final class SetupActivity extends Activity {
             + "보증 없이 제공됩니다.\n소스 코드와 라이선스 전문은 아래 저장소에 있습니다.\n"
             + "https://github.com/JngVedere/OPD2515_CST\n\n"
             + "참고한 프로젝트(코드 미포함):\nColorGoogle, MiCTS, MindTrigger Assist (모두 GPL-3.0)\n\n"
-            + "포함된 라이브러리:\nAndroidHiddenApiBypass 6.1 (LSPosed, Apache License 2.0)\n\n");
-        int raw = getResources().getIdentifier("notice_hidden_api_bypass", "raw", getPackageName());
-        if (raw != 0) {
+            + "포함된 라이브러리:\nAndroidHiddenApiBypass 6.1 (LSPosed, Apache License 2.0)\n"
+            + "Shizuku-API 13.1.5 (RikkaW, MIT License)\n\n");
+        for (String name : new String[]{"notice_hidden_api_bypass", "notice_shizuku_api"}) {
+            int raw = getResources().getIdentifier(name, "raw", getPackageName());
+            if (raw == 0) continue;
             try (java.io.InputStream in = getResources().openRawResource(raw)) {
-                notice.append(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                notice.append(ShizukuSetup.read(in)).append("\n\n"); // InputStream.readAllBytes is API 33 (minSdk 30)
             } catch (java.io.IOException | RuntimeException unreadable) { }
         }
         LinearLayout panel = new LinearLayout(this);
@@ -1093,8 +1245,8 @@ public final class SetupActivity extends Activity {
     }
 
     /**
-     * 편의 기능 타일: what each quick settings tile of this app shows (its own manifest icon and name) and does. The app no
-     * longer asks to add tiles (user request); they are added from the quick settings edit screen.
+     * 편의 기능 타일: what each quick settings tile of this app shows (its own manifest icon and name) and does. Tiles are
+     * added from the quick settings edit screen, or with each tile's 바로 추가 here (addTile); the app never asks by itself.
      */
     private void showTiles() {
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("편의 기능 타일");
@@ -1104,21 +1256,292 @@ public final class SetupActivity extends Activity {
         block(panel, "빠른 설정을 내린 뒤 편집(연필) 화면의\n'더 많은 타일'에서 아래 타일을 추가할 수 있습니다.", false);
         tileInfo(panel, BarTile.class, "이 앱의 하단 실행을 켜고 끕니다.\n길게 누르면 이 설정 화면이 열립니다.");
         tileInfo(panel, LaunchTile.Search.class, "서클 투 서치를 엽니다.\n잠겨 있으면 잠금을 푼 뒤 열립니다.");
-        tileInfo(panel, LaunchTile.Assistant.class, "Gemini Assistant를 엽니다.\n전원 버튼 기능이 꺼져 있어도 동작합니다.\n'잠금 화면에서 Gemini Assistant 호출'을 켜면\n잠금 화면 위에서도 열립니다.");
+        tileInfo(panel, LaunchTile.Assistant.class, "Gemini Assistant를 엽니다.\n전원 버튼 기능이 꺼져 있어도 동작합니다.");
         tileInfo(panel, DimTile.class, "화면 더 어둡게(Extra Dim)를 켜고 끕니다.\n보안 설정 쓰기 권한이 필요합니다.\n길게 누르면 '화면 더 어둡게' 설정이 열립니다.");
         ScrollView scroll = new ScrollView(builder.getContext());
         scroll.addView(panel);
         builder.setView(scroll).setNegativeButton("닫기", null).show();
     }
 
+    // --- Shizuku 연동 (experimental) ---------------------------------------------------------------------------------
+
+    /** Non-null while the Shizuku guide is open: onResume re-checks the steps after a trip to Shizuku or Settings. */
+    private Runnable shizukuRefresh;
+    private boolean shizukuRunning;
+
+    /** One checklist line of the guide: done = green check and struck-through text, pending = orange dot and an arrow. */
+    private final class GuideStep {
+        final TextView mark = new TextView(SetupActivity.this), label = phrase(new TextView(SetupActivity.this)),
+            arrow = new TextView(SetupActivity.this);
+        final LinearLayout row = new LinearLayout(SetupActivity.this);
+
+        GuideStep(LinearLayout panel, String text, Runnable action) {
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(52));
+            mark.setTextSize(18); mark.setGravity(android.view.Gravity.CENTER);
+            row.addView(mark, new LinearLayout.LayoutParams(dp(32), ViewGroup.LayoutParams.WRAP_CONTENT));
+            label.setText(text); label.setTextSize(16); label.setPadding(dp(8), 0, dp(8), 0);
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            arrow.setText("→"); arrow.setTextSize(20); arrow.setTextColor(accent);
+            row.addView(arrow);
+            row.setOnClickListener(v -> action.run());
+            panel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        void show(boolean done) {
+            mark.setText(done ? "✓" : "●");
+            mark.setTextColor(done ? 0xFF22A35A : Slider.WARN_COLOR);
+            label.setPaintFlags(done ? label.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                : label.getPaintFlags() & ~android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+            label.setAlpha(done ? 0.55f : 1f);
+            arrow.setVisibility(done ? android.view.View.INVISIBLE : android.view.View.VISIBLE);
+            row.setClickable(!done);
+        }
+    }
+
+    private void shizukuGuide() { shizukuGuide(false); }
+
+    /**
+     * fromChooser: opened from the first-run 설치 방법 선택, so it also offers 다른 방법 back to it. Closes only with its
+     * buttons (user request). No separate run button (user request): once Shizuku grants OpdCTS, the setup starts by
+     * itself while this app still lacks its ADB permissions; one try per visit, again after returning to the screen.
+     */
+    private void shizukuGuide(boolean fromChooser) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(8), dp(24), 0);
+        block(panel, "Shizuku와 연동하여 간편하게 OpdCTS를 사용할 수 있습니다.", false);
+        // Required first, as adb_setup.ps1's prerequisite check: the setup makes Google the assistant (Gemini, Circle to Search).
+        GuideStep google = new GuideStep(panel, "Google 앱 설치", () -> openPlayStore(ShizukuSetup.GOOGLE));
+        GuideStep usb = new GuideStep(panel, "(선택 사항) USB 디버깅 활성화", () -> openDeveloperOptions(false));
+        // Before Shizuku (user finding, device): with it off, ColorOS also blocks other apps' Shizuku access, so the user
+        // switches it on directly; nothing here can do it for them.
+        GuideStep sysOpt = new GuideStep(panel, "Disable system optimization 활성화", () -> promptSystemOptimization(false));
+        sysOptAutoOpened = false; // a new guide session may open the walkthrough by itself once
+        GuideStep install = new GuideStep(panel, "Shizuku 앱 설치", this::openShizukuStore);
+        GuideStep start = new GuideStep(panel, "Shizuku 서비스 시작", this::openShizuku);
+        GuideStep grant = new GuideStep(panel, "Shizuku에서 OpdCTS에 권한을 부여하세요", this::requestShizukuGrant);
+        TextView progress = phrase(new TextView(this));
+        progress.setTextSize(14); progress.setTextColor(secondary); progress.setPadding(0, dp(12), 0, dp(4));
+        panel.addView(progress);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Shizuku 연동").setView(scroll)
+            .setNegativeButton("닫기", null);
+        if (fromChooser) builder.setNeutralButton("다른 방법", (d, w) -> setupMethods());
+        AlertDialog dialog = builder.create();
+        dialog.setCancelable(false);
+        boolean[] attempted = {false};
+        Runnable[] self = new Runnable[1];
+        Runnable refresh = () -> {
+            boolean installed = ShizukuSetup.installed(this), live = ShizukuSetup.running(), allowed = ShizukuSetup.granted();
+            boolean hasGoogle = ShizukuSetup.installed(this, ShizukuSetup.GOOGLE);
+            google.show(hasGoogle);
+            usb.show(ShizukuSetup.adbEnabled(this));
+            install.show(installed);
+            start.show(installed && live);
+            grant.show(allowed);
+            boolean done = BootRecovery.permitted(this) && BarService.logsPermitted(this);
+            new Thread(() -> { // the state may need a getprop through Shizuku: off the main thread
+                Boolean on = ShizukuSetup.systemOptimizationState();
+                runOnUiThread(() -> sysOpt.show(done || Boolean.TRUE.equals(on)
+                    || (on == null && preferences.getBoolean(SYS_OPT_CONFIRMED, false))));
+            }, "PadSystemOpt").start();
+            if (done && !shizukuRunning) progress.setText("최초 설정이 완료되었습니다.");
+            else if (allowed && !hasGoogle && !shizukuRunning) progress.setText("Google 앱을 설치하면 설정이 진행됩니다.");
+            else if (allowed && !shizukuRunning && !attempted[0]) {
+                attempted[0] = true;
+                // Granted: the setup runs unless 'Disable system optimization' reads as off (then the user is asked).
+                // An unreadable state (property missing on other firmware) runs it too: a refused grant asks again.
+                Runnable setup = () -> runShizukuSetup(progress, self[0]);
+                new Thread(() -> {
+                    boolean off = Boolean.FALSE.equals(ShizukuSetup.systemOptimizationState());
+                    runOnUiThread(() -> {
+                        if (!dialog.isShowing()) return;
+                        if (off) promptSystemOptimization(true); else setup.run();
+                    });
+                }, "PadSystemOpt").start();
+            }
+        };
+        self[0] = refresh;
+        dialog.show();
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        rikka.shizuku.Shizuku.OnBinderReceivedListener received = refresh::run;
+        rikka.shizuku.Shizuku.OnBinderDeadListener dead = refresh::run;
+        rikka.shizuku.Shizuku.OnRequestPermissionResultListener result = (code, granted) -> {
+            if (code == ShizukuSetup.PERMISSION_REQUEST) refresh.run();
+        };
+        try {
+            rikka.shizuku.Shizuku.addBinderReceivedListener(received, main);
+            rikka.shizuku.Shizuku.addBinderDeadListener(dead, main);
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener(result, main);
+        } catch (RuntimeException | LinkageError unavailable) { }
+        guideOpen = true; guideFromChooser = fromChooser;
+        // Also run when this screen is destroyed with the guide still up (recreation does not dismiss it).
+        shizukuCleanup = () -> {
+            shizukuRefresh = null;
+            try {
+                rikka.shizuku.Shizuku.removeBinderReceivedListener(received);
+                rikka.shizuku.Shizuku.removeBinderDeadListener(dead);
+                rikka.shizuku.Shizuku.removeRequestPermissionResultListener(result);
+            } catch (RuntimeException | LinkageError unavailable) { }
+        };
+        dialog.setOnDismissListener(d -> {
+            guideOpen = false;
+            if (shizukuCleanup != null) { shizukuCleanup.run(); shizukuCleanup = null; }
+        });
+        // Back on this screen (from Shizuku, or after fixing 'Disable system optimization'): one more automatic try.
+        shizukuRefresh = () -> { attempted[0] = false; refresh.run(); };
+        refresh.run();
+    }
+
+    /** The user said 완료 while the state could not be read (no Shizuku yet and the property hidden from apps). */
+    static final String SYS_OPT_CONFIRMED = "sys_opt_confirmed";
+    /** The walkthrough was opened automatically once in this guide session (no reopening on every return). */
+    private boolean sysOptAutoOpened;
+
+    /**
+     * The user switches 'Disable system optimization' on themselves (user request: ColorOS lists it only in English, and
+     * while it is off other apps' Shizuku access is blocked), guided by a floating window over Settings
+     * (SysOptGuideActivity). Back here, the Shizuku guide re-reads the state and runs the setup once it is on.
+     */
+    private void promptSystemOptimization(boolean auto) {
+        if (auto) {
+            if (sysOptAutoOpened) return;
+            sysOptAutoOpened = true;
+        }
+        SysOptGuideActivity.open(this);
+    }
+
+    private void openShizukuStore() { openPlayStore(ShizukuSetup.PACKAGE); }
+
+    /** Google Play only (user request): market:// alone opened the OPPO App Market on ColorOS. */
+    private void openPlayStore(String packageName) {
+        Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + packageName))
+            .setPackage("com.android.vending").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { startActivity(store); }
+        catch (ActivityNotFoundException noPlay) {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + packageName))); }
+            catch (ActivityNotFoundException noBrowser) { Toast.makeText(this, "설치 페이지를 열 수 없습니다.", Toast.LENGTH_SHORT).show(); }
+        }
+    }
+
+    private void openShizuku() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(ShizukuSetup.PACKAGE);
+        if (launch == null) { Toast.makeText(this, "먼저 Shizuku 앱을 설치해주세요.", Toast.LENGTH_SHORT).show(); return; }
+        Toast.makeText(this, "Shizuku에서 '무선 디버깅으로 시작'을 진행한 뒤\n이 화면으로 돌아와주세요.", Toast.LENGTH_LONG).show();
+        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    private void requestShizukuGrant() {
+        if (!ShizukuSetup.running()) { Toast.makeText(this, "먼저 Shizuku 서비스를 시작해주세요.", Toast.LENGTH_SHORT).show(); return; }
+        try {
+            if (rikka.shizuku.Shizuku.isPreV11()) {
+                Toast.makeText(this, "Shizuku를 최신 버전으로 업데이트해주세요.", Toast.LENGTH_LONG).show();
+            } else if (rikka.shizuku.Shizuku.shouldShowRequestPermissionRationale()) {
+                // Denied with "don't ask again": only Shizuku's own app list can change it now.
+                Toast.makeText(this, "Shizuku → 권한 부여된 앱에서 OpdCTS를 허용해주세요.", Toast.LENGTH_LONG).show();
+                openShizuku();
+            } else {
+                pausedSinceGrantRequest = false;
+                rikka.shizuku.Shizuku.requestPermission(ShizukuSetup.PERMISSION_REQUEST);
+                status.removeCallbacks(grantPromptCheck);
+                status.postDelayed(grantPromptCheck, GRANT_PROMPT_WAIT);
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            Toast.makeText(this, "Shizuku에 연결할 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /**
+     * Device (2026-11-29): a Shizuku server started before Shizuku was reinstalled still answered (so the service step
+     * read as running) but its permission prompt never opened, with no error: it still points at the removed app.
+     * Shizuku's prompt is its own activity, which pauses this one; no pause and no grant after the wait = no prompt.
+     */
+    private static final long GRANT_PROMPT_WAIT = 2500;
+    private boolean pausedSinceGrantRequest;
+    private final Runnable grantPromptCheck = () -> {
+        if (isFinishing() || isDestroyed() || pausedSinceGrantRequest || ShizukuSetup.granted()) return;
+        new AlertDialog.Builder(this).setTitle("권한 요청 창이 뜨지 않았습니다")
+            .setMessage("다음을 확인한 뒤 다시 시도해주세요.\n"
+                + "· 'Disable system optimization'이 켜져 있는지 (꺼져 있으면 Shizuku 접근이 막힙니다)\n"
+                + "· Shizuku를 다시 설치하거나 업데이트했다면, Shizuku 앱에서 서비스를 다시 시작했는지")
+            .setPositiveButton("Shizuku 열기", (d, w) -> openShizuku())
+            .setNegativeButton("닫기", null).show();
+    };
+
+    /**
+     * Runs ShizukuSetup's stages off the main thread, then hands the READ_LOGS grant (which ends this process) to the
+     * detached final script, which reopens the app. A refused pm grant usually means ColorOS's 'Disable system
+     * optimization' is off (device, same as over ADB): the user is asked to switch it on again.
+     */
+    private void runShizukuSetup(TextView progress, Runnable refresh) {
+        if (shizukuRunning) return;
+        shizukuRunning = true;
+        refresh.run();
+        boolean fresh = ShizukuSetup.firstSetup(preferences.getAll());
+        new Thread(() -> {
+            StringBuilder failures = new StringBuilder();
+            boolean blocked = false;
+            for (ShizukuSetup.Stage stage : ShizukuSetup.stages()) {
+                runOnUiThread(() -> progress.setText(stage.label() + " 중…"));
+                for (String command : stage.commands()) {
+                    String error = ShizukuSetup.run(command);
+                    if (error == null) continue;
+                    failures.append("· ").append(stage.label()).append(": ").append(error).append('\n');
+                    if (command.contains("WRITE_SECURE_SETTINGS")) blocked = true;
+                }
+                if (blocked) break;
+            }
+            boolean stop = blocked;
+            String summary = failures.toString();
+            runOnUiThread(() -> {
+                shizukuRunning = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (stop) {
+                    // Refused although the option read as on (e.g. switched off again): ask again, then retry.
+                    progress.setText("권한 부여가 거부되었습니다.\n\n" + summary);
+                    refresh.run();
+                    promptSystemOptimization(true); // back here with it on, the guide runs the setup again
+                    return;
+                }
+                progress.setText((summary.isEmpty() ? "" : "일부 단계가 실패했습니다.\n" + summary + "\n")
+                    + "기기 로그 권한을 부여합니다.\n이 앱이 잠시 종료된 뒤 다시 열립니다.");
+                new Thread(() -> {
+                    try { ShizukuSetup.startFinal(fresh); }
+                    catch (Exception | LinkageError error) {
+                        runOnUiThread(() -> {
+                            progress.setText("마지막 단계를 시작하지 못했습니다 (" + error.getClass().getSimpleName() + ").");
+                            refresh.run();
+                        });
+                    }
+                }, "PadShizukuFinal").start();
+            });
+        }, "PadShizukuSetup").start();
+    }
+
     /** One tile row: the tile's manifest icon and label, then what it does. */
+    /** 바로 추가 (user request: one per tile in the guide): the system's add-tile prompt (API 33+). */
+    private void addTile(ComponentName component, CharSequence label, int iconRes) {
+        getSystemService(StatusBarManager.class).requestAddTileService(component, label,
+            android.graphics.drawable.Icon.createWithResource(this, iconRes), getMainExecutor(), result -> {
+                if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED)
+                    Toast.makeText(this, "이미 추가된 타일입니다.", Toast.LENGTH_SHORT).show();
+                else if (result >= 1000) // an error code (another request open, not in the foreground, ...)
+                    Toast.makeText(this, "타일을 추가할 수 없습니다.\n빠른 설정 편집 화면에서 추가해 주세요.", Toast.LENGTH_LONG).show();
+            });
+    }
+
     private void tileInfo(LinearLayout panel, Class<?> tile, String description) {
         android.graphics.drawable.Drawable icon = null;
         CharSequence label = tile.getSimpleName();
+        ComponentName component = new ComponentName(this, tile);
+        int iconRes = getApplicationInfo().icon;
         try {
-            android.content.pm.ServiceInfo info = getPackageManager().getServiceInfo(new ComponentName(this, tile), 0);
+            android.content.pm.ServiceInfo info = getPackageManager().getServiceInfo(component, 0);
             icon = info.loadIcon(getPackageManager());
             label = info.loadLabel(getPackageManager());
+            if (info.getIconResource() != 0) iconRes = info.getIconResource();
         } catch (PackageManager.NameNotFoundException missing) { }
         rule(panel);
         LinearLayout row = new LinearLayout(panel.getContext());
@@ -1132,7 +1555,12 @@ public final class SetupActivity extends Activity {
         name.setTextAppearance(android.R.style.TextAppearance_Material_Subhead);
         name.setTypeface(null, android.graphics.Typeface.BOLD);
         name.setText(label);
-        row.addView(name);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (Build.VERSION.SDK_INT >= 33) {
+            CharSequence tileLabel = label; int tileIcon = iconRes;
+            pill(row, "바로 추가", () -> addTile(component, tileLabel, tileIcon));
+            ((LinearLayout.LayoutParams) row.getChildAt(row.getChildCount() - 1).getLayoutParams()).rightMargin = 0;
+        }
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowParams.bottomMargin = dp(6);
         panel.addView(row, rowParams);
@@ -1178,7 +1606,7 @@ public final class SetupActivity extends Activity {
     // --- Bottom navigation ------------------------------------------------------------------------------------------
 
     /** Floating pill of icon-only tabs (user request, like 欢太工具箱); the names stay as content descriptions. */
-    private void buildNavBar(boolean settings) {
+    private void buildNavBar(int page) {
         android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
         pill.setColor(cardColor);
         pill.setCornerRadius(dp(32));
@@ -1196,22 +1624,25 @@ public final class SetupActivity extends Activity {
         navTabs = new LinearLayout(this);
         navTabs.setOrientation(LinearLayout.HORIZONTAL);
         navBar.addView(navTabs, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        homeTab = navItem("홈", "ic_nav_home", false);
-        settingsTab = navItem("설정", "ic_nav_settings", true);
-        onSettingsPage = !settings; // so the first switchPage applies everything
-        switchPage(settings, false);
+        tabs[HOME] = homeTab = navItem("홈", "ic_nav_home", HOME);
+        tabs[TOOLS] = navItem("도구", "ic_nav_tools", TOOLS);
+        tabs[SETTINGS] = settingsTab = navItem("설정", "ic_nav_settings", SETTINGS);
+        int start = page >= 0 && page < PAGES ? page : HOME;
+        currentPage = start == HOME ? SETTINGS : HOME; // so the first switchPage applies everything
+        switchPage(start, false);
     }
 
     private static final int TAB_WIDTH = 84;
+    private final android.widget.ImageView[] tabs = new android.widget.ImageView[PAGES];
 
-    private android.widget.ImageView navItem(String label, String icon, boolean settings) {
+    private android.widget.ImageView navItem(String label, String icon, int page) {
         android.widget.ImageView item = new android.widget.ImageView(this);
         item.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
         item.setPadding(dp(12), dp(10), dp(12), dp(10));
         item.setContentDescription(label);
         int id = getResources().getIdentifier(icon, "drawable", getPackageName()); // no R class in this build
         if (id != 0) item.setImageDrawable(getDrawable(id).mutate());
-        item.setOnClickListener(v -> showPage(settings));
+        item.setOnClickListener(v -> showPage(page));
         navTabs.addView(item, new LinearLayout.LayoutParams(dp(TAB_WIDTH), dp(48)));
         return item;
     }
@@ -1231,34 +1662,35 @@ public final class SetupActivity extends Activity {
         return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{well, shade});
     }
 
-    private boolean onSettingsPage;
+    private int currentPage;
 
-    private void showPage(boolean settings) { switchPage(settings, true); }
+    private void showPage(int page) { switchPage(page, true); }
 
     /**
      * Shows a page. Animated: the page slides out toward the side it leaves by and the other slides in, while the well
      * glides to the new tab and the icon colors cross-fade (user request: natural transition, also for swipes).
      */
-    private void switchPage(boolean settings, boolean animate) {
+    private void switchPage(int page, boolean animate) {
         if (homeTab == null) return;
-        boolean change = settings != onSettingsPage;
-        onSettingsPage = settings;
-        moveWell(settings, animate);
+        boolean change = page != currentPage;
+        boolean right = page > currentPage; // the new page sits to the right of the old one
+        currentPage = page;
+        moveWell(page, animate);
         if (!change) { springBack(); return; }
         int width = pageScroll.getWidth();
         if (!animate || width == 0) {
             Tween.cancel(pageTween);
             pageScroll.setTranslationX(0); pageScroll.setAlpha(1f);
-            applyPage(settings);
+            applyPage(page);
             return;
         }
-        float shift = width * 0.25f * (settings ? 1 : -1); // settings is to the right of home
+        float shift = width * 0.25f * (right ? 1 : -1);
         float fromX = pageScroll.getTranslationX(), fromAlpha = pageScroll.getAlpha();
         pageTween = Tween.start(pageTween, pageScroll, 110, new android.view.animation.AccelerateInterpolator(), f -> {
             pageScroll.setTranslationX(fromX + (-shift - fromX) * f);
             pageScroll.setAlpha(fromAlpha * (1 - f));
         }, () -> {
-            applyPage(settings);
+            applyPage(page);
             pageTween = Tween.start(null, pageScroll, 200, new android.view.animation.DecelerateInterpolator(), f -> {
                 pageScroll.setTranslationX(shift * (1 - f));
                 pageScroll.setAlpha(f);
@@ -1312,17 +1744,17 @@ public final class SetupActivity extends Activity {
     }
 
     private Tween pageTween, wellTween;
-    private final Tween[] tintTweens = new Tween[2];
+    private final Tween[] tintTweens = new Tween[PAGES];
 
-    private void applyPage(boolean settings) {
+    private void applyPage(int page) {
         pageScroll.scrollTo(0, 0);
-        homePage.setVisibility(settings ? android.view.View.GONE : android.view.View.VISIBLE);
-        settingsPage.setVisibility(settings ? android.view.View.VISIBLE : android.view.View.GONE);
+        LinearLayout[] pages = {homePage, toolsPage, settingsPage};
+        for (int i = 0; i < pages.length; i++) pages[i].setVisibility(i == page ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
     /** Glides the well under the selected tab and fades the icon tints (selected: strong, other: gray). */
-    private void moveWell(boolean settings, boolean animate) {
-        float target = settings ? dp(TAB_WIDTH) : 0;
+    private void moveWell(int page, boolean animate) {
+        float target = page * dp(TAB_WIDTH);
         Tween.cancel(wellTween);
         if (animate) {
             float from = navWell.getTranslationX();
@@ -1330,10 +1762,9 @@ public final class SetupActivity extends Activity {
                 f -> navWell.setTranslationX(from + (target - from) * f), null);
         } else navWell.setTranslationX(target);
         int strong = night ? 0xFFF2F2F2 : 0xFF1C1C1E;
-        android.widget.ImageView[] tabs = {homeTab, settingsTab};
         for (int i = 0; i < tabs.length; i++) {
             android.widget.ImageView tab = tabs[i];
-            boolean selected = (tab == settingsTab) == settings;
+            boolean selected = i == page;
             tab.setSelected(selected);
             int to = selected ? strong : secondary;
             android.content.res.ColorStateList now = tab.getImageTintList();
@@ -1386,10 +1817,11 @@ public final class SetupActivity extends Activity {
                     cancel.recycle();
                     Tween.cancel(pageTween); Tween.cancel(wellTween);
                 }
-                boolean toward = onSettingsPage ? dx > 0 : dx < 0; // only one other page in each direction
+                int next = currentPage + (dx < 0 ? 1 : -1); // left swipe: the page to the right
+                boolean toward = next >= 0 && next < PAGES;
                 pageScroll.setTranslationX(dx * (toward ? 0.5f : 0.1f));
                 float progress = toward ? Math.min(1f, Math.abs(dx) / (pageScroll.getWidth() * 0.35f)) : 0f;
-                float from = onSettingsPage ? dp(TAB_WIDTH) : 0, to = onSettingsPage ? 0 : dp(TAB_WIDTH);
+                float from = currentPage * dp(TAB_WIDTH), to = (toward ? next : currentPage) * dp(TAB_WIDTH);
                 navWell.setTranslationX(from + (to - from) * progress);
                 return true;
             }
@@ -1399,14 +1831,15 @@ public final class SetupActivity extends Activity {
                 swiping = false; swipeTracking = false;
                 if (!was) return false;
                 float dx = event.getRawX() - swipeStartX;
-                boolean toward = onSettingsPage ? dx > 0 : dx < 0;
+                int next = currentPage + (dx < 0 ? 1 : -1);
+                boolean toward = next >= 0 && next < PAGES;
                 // Far enough (52dp or 12% of the width), or a quick flick (over 0.5dp per ms, at least 26dp).
                 // Slightly shorter than before (64dp / 15% / 32dp, user request).
                 long took = Math.max(1, event.getEventTime() - swipeStartTime);
                 boolean flick = Math.abs(dx) > dp(26) && Math.abs(dx) / took > dp(1) * 0.5f;
                 boolean go = event.getActionMasked() == android.view.MotionEvent.ACTION_UP && toward
                     && (flick || Math.abs(dx) > Math.min(dp(52), pageScroll.getWidth() * 0.12f));
-                switchPage(go != onSettingsPage, true); // not far enough: the same page again, which springs back
+                switchPage(go ? next : currentPage, true); // not far enough: the same page again, which springs back
                 return true;
             }
             default:
@@ -1431,72 +1864,127 @@ public final class SetupActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean(TAB_SETTINGS, onSettingsPage);
+        out.putInt(TAB_PAGE, currentPage);
         out.putBoolean(WAITING_AUTO_START, waitingAutoStart);
+        out.putBoolean(WAITING_RELATED_START, waitingRelatedStart);
+        out.putBoolean(OPEN_CHOOSER, chooserOpen);
+        out.putInt(OPEN_GUIDE, guideOpen ? (guideFromChooser ? 2 : 1) : 0);
     }
 
-    // --- 고급 → 편의 기능 (Tweaks) -------------------------------------------------------------------------------------
+    /**
+     * Device (2026-11-29): switching the system language (to English, for 'Disable system optimization') recreated this
+     * screen and the open setup windows vanished as if closed. They are reopened after any recreation (language, dark
+     * mode, rotation); the guide's own checks then bring back its 'Disable system optimization' prompt if still needed.
+     */
+    private static final String OPEN_CHOOSER = "open_setup_chooser", OPEN_GUIDE = "open_shizuku_guide";
+    private boolean chooserOpen, guideOpen, guideFromChooser;
+    private Runnable shizukuCleanup;
 
-    private void buildTweaks() {
-        TextView title = text("편의 기능", 18);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setPadding(0, dp(8), 0, dp(2));
-        // The tile guide sits beside the heading as a "TIP" (user request) instead of its own row.
-        section.removeView(title);
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        heading.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView tip = phrase(new TextView(this));
-        tip.setText("TIP"); tip.setTextSize(12); tip.setTextColor(accent);
-        tip.setTypeface(null, android.graphics.Typeface.BOLD);
-        tip.setPadding(dp(8), dp(2), dp(8), dp(2));
-        android.graphics.drawable.GradientDrawable tipPill = new android.graphics.drawable.GradientDrawable();
-        tipPill.setCornerRadius(dp(10)); tipPill.setColor((accent & 0x00FFFFFF) | 0x26000000); // accent at 15%
-        tip.setBackground(tipPill);
-        LinearLayout.LayoutParams tipGap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tipGap.leftMargin = dp(10); tipGap.topMargin = dp(6); // the title has 8dp top padding
-        heading.addView(tip, tipGap);
-        heading.setMinimumHeight(dp(44));
-        heading.setOnClickListener(v -> showTiles());
-        heading.setContentDescription("편의 기능 타일 안내");
-        section.addView(heading, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        text("시스템 설정 일부를 바로 바꾸거나 숨겨진 설정 화면을 엽니다.\n켠 기능은 끄면 원래대로 돌아갑니다.\n보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", 14);
-        divider(section);
-        // First item of 편의 기능 (user request; it used to sit in 추가 설정 on the home page).
-        bootSwitch = toggle("재부팅 후 자동 복구", BootRecovery.active(this), (view, checked) -> {
-            if (syncing) return;
-            if (checked && !BootRecovery.permitted(this)) {
-                setSynced((Switch) view, false);
-                Toast.makeText(this, "보안 설정 쓰기 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.",
-                    Toast.LENGTH_LONG).show();
-                return;
-            }
-            BootRecovery.setActive(this, checked);
-            if (checked) ensureNotificationPermission();
+    @Override protected void onDestroy() {
+        if (shizukuCleanup != null) { shizukuCleanup.run(); shizukuCleanup = null; } // no listener outlives the screen
+        statusReader.shutdownNow();
+        if (shizukuWatching) try {
+            rikka.shizuku.Shizuku.removeBinderReceivedListener(shizukuUp);
+            rikka.shizuku.Shizuku.removeBinderDeadListener(shizukuDown);
+        } catch (RuntimeException | LinkageError unavailable) { }
+        super.onDestroy();
+    }
+
+    private void reopenSetupWindows(Bundle state) {
+        if (state == null) return;
+        boolean chooser = state.getBoolean(OPEN_CHOOSER);
+        int guide = state.getInt(OPEN_GUIDE);
+        if (!chooser && guide == 0) return;
+        setupShown = true; // already back on screen: no second chooser from firstPrompts
+        status.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (guide != 0) shizukuGuide(guide == 2);
+            else setupMethods();
         });
-        text("재부팅 후 처음 잠금을 풀면 30초간 이 앱의 접근성 연결을 확인합니다.\n"
-            + "접근성 목록에서 이 앱이 빠지면 보안 설정 쓰기 권한으로 최대 두 번 다시 등록합니다. "
-            + "연결에 실패하면 알림을 표시합니다.", 14);
+    }
+
+    // --- 편의 기능 / 시스템 설정 (Tweaks) -------------------------------------------------------------------------------------
+
+    /** 편의 기능 (user request: its own section, was part of 고급): settings this app changes itself. */
+    private void buildConvenience() {
+        section("편의 기능");
+        // The tile guide (was a "TIP" beside the heading) as the first row (user request): a locked-on switch (looks fixed),
+        // disabled so it never moves; the row opens the guide. Gray lines between items (user request), as in 시스템 설정.
+        LinearLayout tilesRow = new LinearLayout(this);
+        tilesRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        tilesRow.setMinimumHeight(dp(56));
+        TextView tilesName = phrase(new TextView(this));
+        tilesName.setText("편의 기능 타일"); tilesName.setTextSize(18);
+        Switch tilesLock = phrase(new Switch(this));
+        tilesLock.setChecked(true);
+        tilesLock.setEnabled(false);
+        tilesName.setTextColor(tilesLock.getTextColors().getDefaultColor());
+        tilesRow.addView(tilesName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tilesRow.addView(tilesLock);
+        tilesRow.setOnClickListener(v -> showTiles());
+        section.addView(tilesRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        divider(section);
+        text("시스템 설정 일부를 바로 바꿉니다.\n켠 기능은 끄면 원래대로 돌아갑니다.\n보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", 14);
         toggle("자동 회전 제안 끄기", !Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true),
             (view, checked) -> tweakSecure(view, Tweaks.ROTATION_SUGGESTIONS, !checked, checked));
         text("화면을 돌렸을 때 모서리에 뜨는 회전 버튼을 숨깁니다.", 14);
+        divider(section);
         toggle("시계에 초 표시", Tweaks.secureOn(this, Tweaks.CLOCK_SECONDS, false),
             (view, checked) -> tweakSecure(view, Tweaks.CLOCK_SECONDS, checked, checked));
+        divider(section);
         actionRow("플래시 알림", () -> openPage("com.android.settings.Settings$FlashNotificationsActivity"));
+        divider(section);
         // A row into the system page (user request): it has the switch and the intensity, so the app writes nothing.
         actionRow("화면 더 어둡게", () -> openPage("com.android.settings.Settings$ReduceBrightColorsSettingsActivity"));
+        divider(section);
         actionRow("애니메이션 배율", this::animationScaleDialog);
         divider(section);
+        actionRow("기기 이름 변경", false, "네트워크 연결 없이 기기 이름을 변경합니다.\n검열을 우회하여 기기 이름 설정이 가능합니다.", this::renameDevice);
+        text("온라인 인증 없이 기기 이름을 바꿉니다.\n블루투스와 핫스팟 이름도 함께 바뀝니다.", 14);
+        divider(section);
+        actionRow("전역 최대 주사율 설정", this::refreshRateDialog);
+        divider(section);
+        // Opens only with '다른 앱 위에 표시' (user request): without it full screen is never seen, so ask for it first.
+        actionRow("전체화면 화면 회전 설정", () -> {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "전체 화면을 감지하려면 '다른 앱 위에 표시' 권한이 필요합니다.", Toast.LENGTH_LONG).show();
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                return;
+            }
+            startActivity(new Intent(this, TouchAppsActivity.class).putExtra(TouchAppsActivity.EXTRA_PICK, TouchAppsActivity.PICK_ROTATION));
+        });
+        TextView rotationInfo = text("전체 화면일 때만 고른 방향으로 회전하고, 전체 화면이 풀리면 원래 회전으로 돌아갑니다.\n"
+            + "모든 앱 또는 앱별로 정할 수 있으며, 앱별 설정은 기기 로그 권한이 필요합니다.\n"
+            + "전체 화면 감지에 '다른 앱 위에 표시' 권한이 필요합니다.", 14);
+        rotationInfo.setText(TouchAppsActivity.bold(rotationInfo.getText(), "전체 화면", "다른 앱 위에 표시", "기기 로그"));
+    }
+
+    /** 시스템 설정 (user request: its own section): shortcuts into system pages, some of them hidden. */
+    private void buildSystemSettings() {
+        section("시스템 설정");
+        text("숨겨져 있거나 찾기 어려운 시스템 설정 화면을 바로 엽니다.", 14);
+        // A gray line between items (user request), none above the first; a sub-item stays with its parent.
         // Notification access list (Android's "기기 및 앱 알림"); a public action, so no class name is needed.
-        actionRow("기기 및 앱 알림", () -> {
+        actionRow("기기 및 앱 알림", false, "일부 앱은 해당 권한을 통해 알림을 표시합니다.", () -> {
             if (!Tweaks.start(this, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
                 Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
         });
+        divider(section);
+        // The all-apps overlay list (user request); without a package Uri the action opens the list, not one app.
+        actionRow("다른 앱 위에 표시 설정", false, "일부 앱은 다른 앱 위에 표시로 광고를 띄웁니다.", () -> {
+            if (!Tweaks.start(this, new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)))
+                Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
+        divider(section);
         actionRow("앱 배터리 사용량 설정", () -> openPage("com.android.settings.Settings$AppBatteryUsageActivity"));
-        actionRow("기기 이름 변경", false, "네트워크 연결 없이 기기 이름을 변경합니다.\n검열을 우회하여 기기 이름 설정이 가능합니다.", this::renameDevice);
-        text("온라인 인증 없이 기기 이름을 바꿉니다.\n블루투스와 핫스팟 이름도 함께 바뀝니다.", 14);
+        divider(section);
         actionRow("시스템 UI 튜너", this::openTuner);
-        actionRow("전역 최대 주사율 설정", this::refreshRateDialog);
+        divider(section);
+        actionRow("숨겨진 보안 설정 열기", () -> {
+            if (!Tweaks.start(this, new Intent(Settings.ACTION_SECURITY_SETTINGS)))
+                Toast.makeText(this, "이 기기에서는 보안 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
+        divider(section);
         actionRow("개발자 옵션 빠른 접근", () -> openDeveloperOptions(false));
         // Sub-item of 개발자 옵션 빠른 접근 (user request): indented and a size smaller.
         Switch systemOpt = toggle("시스템 최적화 비활성화 항목 표시", Tweaks.secureOn(this, Tweaks.SYSTEM_OPT, false),
@@ -1512,25 +2000,42 @@ public final class SetupActivity extends Activity {
             + "원래 시스템 언어가 English일 때만 보입니다.\n"
             + "켜면 한국어에서도 보입니다.", 14);
         ((LinearLayout.LayoutParams) systemOptInfo.getLayoutParams()).leftMargin = dp(20);
-        actionRow("앱 설치 프로그램 광고 제거", true, this::installerAds);
-        text("설치 프로그램 광고 제거는 앱 권한으로 바꿀 수 없어\n필요한 ADB 명령을 안내합니다.", 14);
+        divider(section);
+        // On/off (user request): on = the ad page frozen. Shizuku runs it; the ADB guide only when that can't.
+        LinearLayout adsRow = new LinearLayout(this);
+        adsRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        adsRow.setMinimumHeight(dp(56));
+        TextView adsName = phrase(new TextView(this));
+        adsName.setText("앱 설치 프로그램 광고 제거"); adsName.setTextSize(18); adsName.setTextColor(primary);
+        installerAdsSwitch = phrase(new Switch(this));
+        installerAdsSwitch.setChecked(Tweaks.packageFrozen(this, Tweaks.INSTALLER_PAGE));
+        installerAdsSwitch.setOnCheckedChangeListener((view, checked) -> { if (!syncing) installerAdsAsk(checked); });
+        adsName.setOnClickListener(v -> installerAdsSwitch.toggle());
+        adsRow.addView(adsName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        adsRow.addView(adbBadge(this::installerAdsGuide)); // the badge opens the ADB guide (user request)
+        adsRow.addView(installerAdsSwitch);
+        section.addView(adsRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        text("OPPO 설치 프로그램의 추천·광고 페이지를 동결합니다.\nShizuku가 켜져 있으면 바로 바뀌고,\n아니면 필요한 ADB 명령을 안내합니다.", 14);
     }
 
     /** 전역 최대 주사율 설정. */
     private void refreshRateDialog() {
         int current = Tweaks.maxRefreshRate(this);
         boolean screenMode = Tweaks.supportsScreenModeRequest();
-        String[] labels = new String[Tweaks.REFRESH_RATES.length];
+        CharSequence[] labels = new CharSequence[Tweaks.REFRESH_RATES.length];
         int checked = -1;
         for (int i = 0; i < labels.length; i++) {
-            int hz = Tweaks.REFRESH_RATES[i];
-            labels[i] = hz == 0 ? "자동" : hz + "Hz" + (hz == 144 && !screenMode ? " (게임 등 지원 앱에서만 144Hz)" : "");
-            if (hz == current) checked = i;
+            labels[i] = refreshLabel(Tweaks.REFRESH_RATES[i], Tweaks.REFRESH_RATES[i] == current, screenMode);
+            if (Tweaks.REFRESH_RATES[i] == current) checked = i;
         }
+        // Stays open on a choice (user request: only 닫기 closes it), so the 144Hz warning follows the selection.
         new AlertDialog.Builder(this).setTitle("전역 최대 주사율 설정")
             .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                 int hz = Tweaks.REFRESH_RATES[which];
-                dialog.dismiss();
+                // The dialog's adapter is backed by labels (ArrayAdapter over Arrays.asList): rewrite, then redraw.
+                for (int i = 0; i < labels.length; i++) labels[i] = refreshLabel(Tweaks.REFRESH_RATES[i], i == which, screenMode);
+                android.widget.ListAdapter adapter = ((AlertDialog) dialog).getListView().getAdapter();
+                if (adapter instanceof android.widget.BaseAdapter) ((android.widget.BaseAdapter) adapter).notifyDataSetChanged();
                 // Blocking vendor Binder call (screen mode request): off the main thread, the toast posted back.
                 Context app = getApplicationContext();
                 new Thread(() -> {
@@ -1539,6 +2044,19 @@ public final class SetupActivity extends Activity {
                 }, "PadRefreshRate").start();
             })
             .setNegativeButton("닫기", null).show();
+    }
+
+    /** One refresh rate option; the chosen 144Hz carries its cost on the same line (user request). */
+    private CharSequence refreshLabel(int hz, boolean chosen, boolean screenMode) {
+        SpannableStringBuilder label = new SpannableStringBuilder(hz == 0 ? "자동" : hz + "Hz" + (hz == 144 && !screenMode ? " (게임 등 지원 앱에서만 144Hz)" : ""));
+        if (hz == 144 && chosen) {
+            int start = label.length();
+            label.append("  ⚠︎ 기기의 발열량과 배터리 소모량이 많아집니다");
+            label.setSpan(new AbsoluteSizeSpan(13, true), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setSpan(new ForegroundColorSpan(secondary), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setSpan(new ForegroundColorSpan(0xFFF59E0B), start + 2, start + 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return label;
     }
 
     private void refreshRateResult(Tweaks.RefreshChange result, int hz, boolean screenMode) {
@@ -1553,6 +2071,55 @@ public final class SetupActivity extends Activity {
         Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show();
     }
 
+    /**
+     * A foldable group (user request): a "title · 펼치기 ▾" row that shows or hides a box, collapsed on every open.
+     * sub = a sub-list of the row above: "└ " title in gray and an indented box; else a bold group heading.
+     * Returns the box; the caller adds the items into it.
+     */
+    private LinearLayout foldBox(String title, boolean sub) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(sub ? 44 : 48));
+        TextView name = phrase(new TextView(this));
+        name.setText(sub ? "└ " + title : title);
+        name.setTextSize(sub ? 15 : 16);
+        if (sub) name.setTextColor(secondary); else name.setTextColor(primary);
+        if (!sub) name.setTypeface(null, android.graphics.Typeface.BOLD);
+        TextView state = phrase(new TextView(this));
+        state.setTextSize(14); state.setTextColor(secondary);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(state);
+        section.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(sub ? dp(16) : 0, 0, 0, dp(4));
+        box.setVisibility(android.view.View.GONE);
+        section.addView(box, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        state.setText("펼치기 ▾");
+        row.setOnClickListener(v -> {
+            boolean open = box.getVisibility() != android.view.View.VISIBLE;
+            box.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
+            state.setText(open ? "접기 ▴" : "펼치기 ▾");
+        });
+        return box;
+    }
+
+    /** The outlined "ADB 필요" pill (with its layout params) for a row that needs a computer or Shizuku; a tap runs guide. */
+    private TextView adbBadge(Runnable guide) {
+        TextView badge = phrase(new TextView(this));
+        badge.setText("ADB 필요"); badge.setTextSize(12); badge.setTextColor(accent);
+        badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+        pill.setCornerRadius(dp(10)); pill.setStroke(Math.max(1, dp(1)), accent);
+        badge.setBackground(pill);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gap.rightMargin = dp(10);
+        gap.topMargin = dp(2); // optical alignment with the chevron, which sits low in its glyph box
+        badge.setLayoutParams(gap);
+        badge.setOnClickListener(v -> guide.run());
+        return badge;
+    }
+
     private void actionRow(String label, Runnable action) { actionRow(label, false, action); }
 
     private void actionRow(String label, boolean adb, Runnable action) { actionRow(label, adb, null, action); }
@@ -1562,6 +2129,11 @@ public final class SetupActivity extends Activity {
      * a small (i) beside the label that shows the text.
      */
     private void actionRow(String label, boolean adb, String info, Runnable action) {
+        actionRow(label, adb, info, 0, action);
+    }
+
+    /** Optional image is loaded only when (i) opens the explanation. */
+    private void actionRow(String label, boolean adb, String info, int infoImage, Runnable action) {
         TextView row = phrase(new TextView(this));
         row.setText(label); row.setTextSize(18);
         row.setTextColor(primary); // same as the switch labels
@@ -1574,21 +2146,12 @@ public final class SetupActivity extends Activity {
         if (info == null) line.addView(row, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         else {
             line.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            line.addView(infoMark(label, info));
+            android.view.View mark = infoMark(label, info);
+            line.addView(mark);
+            if (infoImage != 0) mark.setOnClickListener(v -> showTip(v, info, 0xF0, infoImage));
             line.addView(new android.view.View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         }
-        if (adb) {
-            TextView badge = phrase(new TextView(this));
-            badge.setText("ADB 필요"); badge.setTextSize(12); badge.setTextColor(accent);
-            badge.setPadding(dp(8), dp(2), dp(8), dp(2));
-            android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
-            pill.setCornerRadius(dp(10)); pill.setStroke(Math.max(1, dp(1)), accent);
-            badge.setBackground(pill);
-            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            gap.rightMargin = dp(10);
-            gap.topMargin = dp(2); // optical alignment with the chevron, which sits low in its glyph box
-            line.addView(badge, gap);
-        }
+        if (adb) line.addView(adbBadge(action));
         line.addView(chevron);
         line.setOnClickListener(v -> action.run());
         section.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1641,23 +2204,49 @@ public final class SetupActivity extends Activity {
 
     /** alpha: the bubble's background opacity (0xF0 for the (i) bubbles, a bit more see-through for the mode notice). */
     private android.widget.PopupWindow showTip(android.view.View anchor, String text, int alpha) {
+        return showTip(anchor, text, alpha, 0);
+    }
+
+    private android.widget.PopupWindow showTip(android.view.View anchor, String text, int alpha, int imageRes) {
         boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         TextView tip = phrase(new TextView(this));
         tip.setText(text); tip.setTextSize(14);
+        tip.setGravity(android.view.Gravity.START);
         tip.setTextColor(night ? 0xFF1C1B1F : 0xFFFFFFFF);
-        tip.setMaxWidth(dp(320));
+        int maxWidth = Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(32));
+        tip.setMaxWidth(maxWidth);
         tip.setPadding(dp(12), dp(8), dp(12), dp(8));
         android.graphics.drawable.GradientDrawable bubble = new android.graphics.drawable.GradientDrawable();
         bubble.setCornerRadius(dp(8)); bubble.setColor((alpha << 24) | (night ? 0xE6E1E5 : 0x313033));
-        tip.setBackground(bubble);
-        android.widget.PopupWindow popup = new android.widget.PopupWindow(tip,
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false);
+        android.view.View content = tip;
+        // Size to the longest explicit line, with equal padding; avoid extra wrapping near the right screen edge.
+        int textWidth = (int) Math.ceil(android.text.Layout.getDesiredWidth(text, tip.getPaint()));
+        int popupWidth = Math.min(maxWidth, textWidth + tip.getPaddingLeft() + tip.getPaddingRight());
+        if (imageRes != 0) {
+            popupWidth = Math.min(maxWidth, Math.max(dp(200), popupWidth));
+            tip.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+            LinearLayout illustrated = new LinearLayout(this);
+            illustrated.setOrientation(LinearLayout.VERTICAL);
+            illustrated.addView(tip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            android.widget.ImageView image = new android.widget.ImageView(this);
+            image.setImageResource(imageRes);
+            image.setAdjustViewBounds(true);
+            image.setPadding(dp(12), 0, dp(12), dp(10));
+            image.setContentDescription("재부팅 시 표시되는 OpdCTS 접근성 경고 예시");
+            LinearLayout.LayoutParams imageSize = new LinearLayout.LayoutParams(Math.min(dp(160), popupWidth), ViewGroup.LayoutParams.WRAP_CONTENT);
+            imageSize.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+            illustrated.addView(image, imageSize);
+            content = illustrated;
+        }
+        content.setBackground(bubble);
+        android.widget.PopupWindow popup = new android.widget.PopupWindow(content,
+            popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT, false);
         popup.setOutsideTouchable(true);
         popup.setElevation(dp(4));
         // The (i) marks have empty padding below them, so their bubble tucks up; others sit just under the anchor.
         popup.showAsDropDown(anchor, 0, alpha == 0xF0 ? -dp(6) : dp(6));
-        tip.setOnClickListener(v -> popup.dismiss());
+        content.setOnClickListener(v -> popup.dismiss());
         return popup;
     }
 
@@ -1704,31 +2293,112 @@ public final class SetupActivity extends Activity {
 
     private void openTuner() {
         // Device (ColorOS 17): TunerActivity is disabled, but SystemUI's exported alias .DemoMode (no permission, enabled)
-        // opens the same screen; 欢太工具箱 uses it. The real activity, then the ADB command, only as fallbacks.
+        // opens the same screen; 欢太工具箱 uses it (usage log 2026-11-30/12-01: opened this way). The real activity only as
+        // a fallback; the old ADB fallback (pm enable) was dropped (user request: never needed on this tablet).
         if (Tweaks.start(this, new Intent().setComponent(Tweaks.TUNER_ALIAS))) return;
         if (Tweaks.componentEnabled(this, Tweaks.TUNER) && Tweaks.start(this, new Intent().setComponent(Tweaks.TUNER))) return;
-        adbDialog("시스템 UI 튜너",
-            "시스템 UI 튜너 화면은 기본으로 숨겨져 있고,\n앱 권한으로는 켤 수 없습니다.\n컴퓨터에서 아래 명령을 한 번 실행한 뒤\n다시 눌러주세요.",
-            "adb shell pm enable com.android.systemui/.tuner.TunerActivity");
+        Toast.makeText(this, "이 기기에서는 시스템 UI 튜너를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
     }
 
-    private void installerAds() {
+    private Switch installerAdsSwitch;
+    private static final String INSTALLER_ADS_WARNED = "installer_ads_warned";
+
+    /** The very first flip (user request) changes nothing yet: a red warning first, and 계속 applies it. */
+    private void installerAdsAsk(boolean freeze) {
+        if (preferences.getBoolean(INSTALLER_ADS_WARNED, false)) { installerAds(freeze); return; }
+        setSynced(installerAdsSwitch, !freeze);
+        SpannableString warning = new SpannableString("광고 제거 시 다음과 같은 부작용이 존재합니다.\n\n"
+            + "1. 일부 시스템이 정상 동작하지 않을 수 있음\n"
+            + "2. 앱 설치 과정에서 더 이상 앱의 안정성을 검사하지 못함\n"
+            + "※ 검사 문구는 뜨지만 실제로는 검사하지 않음");
+        warning.setSpan(new ForegroundColorSpan(ERROR_COLOR), 0, warning.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        new AlertDialog.Builder(this).setTitle("⚠ 앱 설치 프로그램 광고 제거").setMessage(warning)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("계속", (dialog, which) -> {
+                preferences.edit().putBoolean(INSTALLER_ADS_WARNED, true).apply();
+                setSynced(installerAdsSwitch, freeze);
+                installerAds(freeze);
+            }).show();
+    }
+    /** Settings → 'Secure app recommendation' (OPD2515: global key, 1 = on). */
+    private static final String INSTALLER_PRESCAN = "oplus_customize_apk_prescan_switch";
+
+    /**
+     * The switch asks for freeze (on) or enable (off). Through Shizuku when connected, silently (user request); without
+     * it, or when it fails, the switch shows the real state again and the ADB guide opens. Off also brings back a page
+     * removed for this user (install-existing; silent when it is already there).
+     */
+    private void installerAds(boolean freeze) {
+        String line = installerAdsLine(freeze, android.os.Process.myUid() / 100_000);
+        if (!ShizukuSetup.granted()) { installerAdsDone(freeze, "no shizuku"); return; }
+        installerAdsSwitch.setEnabled(false);
+        new Thread(() -> {
+            String error = ShizukuSetup.run(line);
+            runOnUiThread(() -> { installerAdsSwitch.setEnabled(true); installerAdsDone(freeze, error); });
+        }, "PadShizukuRun").start();
+    }
+
+    /**
+     * One shell line for each way, shared by the switch (Shizuku) and the ADB guide. Off freezes the page and turns off
+     * Settings' 'Secure app recommendation' (user request; device diff: that switch is this key). On brings the page back
+     * whether it was frozen or removed for the user (install-existing; a no-op when it is there) and the switch back on.
+     */
+    private static String installerAdsLine(boolean freeze, int user) {
+        String u = " --user " + user + " ";
+        return freeze ? "pm disable-user" + u + Tweaks.INSTALLER_PAGE + "; settings put global " + INSTALLER_PRESCAN + " 0"
+            : "cmd package install-existing" + u + Tweaks.INSTALLER_PAGE + " >/dev/null 2>&1; pm enable" + u + Tweaks.INSTALLER_PAGE
+                + "; settings put global " + INSTALLER_PRESCAN + " 1";
+    }
+
+    private void installerAdsDone(boolean freeze, String error) {
+        if (isFinishing() || isDestroyed()) return;
         boolean frozen = Tweaks.packageFrozen(this, Tweaks.INSTALLER_PAGE);
-        adbDialog("앱 설치 프로그램 광고 제거",
-            (frozen ? "현재 상태: 광고 제거됨\n(광고 페이지가 동결되어 있습니다)\n\n" : "현재 상태: 광고 표시됨\n(광고 페이지가 켜져 있습니다)\n\n")
-                + "OPPO 설치 프로그램의 추천·광고 페이지\n(com.oplus.appdetail)를 동결합니다.\n시스템 앱을 동결하므로 위험할 수 있습니다.\n앱 권한으로는 바꿀 수 없어 컴퓨터에서 실행해야 합니다.",
-            frozen ? "원래대로 되돌리기:" : "동결하기:",
-            frozen ? "adb shell pm enable com.oplus.appdetail" : "adb shell pm disable-user --user 0 com.oplus.appdetail");
+        setSynced(installerAdsSwitch, frozen);
+        if (error != null || frozen != freeze) {
+            android.util.Log.w("PadSetup", "installer ads via Shizuku: " + error + " frozen=" + frozen);
+            installerAdsGuide();
+        }
     }
 
-    /** Text paragraphs and commands in order; a part starting with "adb " is a command box with its own copy button. */
-    private void adbDialog(String title, String... parts) {
+    private void bridgeAdbGuide() {
+        String state = "현재 상태 : " + (PowerDoubleActivity.bridgeInstalled(this) && BarService.bridgeDouble(this) ? "켜짐" : "꺼짐");
+        int user = getApplicationInfo().uid / 100000;
+        String command = "adb shell am start --user " + user + " -n " + getPackageName()
+            + "/.SetupCommandActivity --ez setup_bridge_double ";
+        adbDialog("두 번 눌러 앱 열기",
+            TouchAppsActivity.bold(state, state),
+            "전원 버튼을 두 번 눌러 선택한 앱을 엽니다.\n\n"
+                + "ColorOS는 전원 버튼을 두 번 누르면 지갑 앱만 호출합니다. "
+                + "Power Bridge는 이 호출을 받아 OpdCTS에서 선택한 앱으로 연결하는 보조 앱이므로 먼저 설치해야 합니다.\n\n"
+                + "켜져 있는 동안은 두 번째 누름을 기다리므로, 전원 버튼을 한 번 눌렀을 때 화면이 꺼지는 반응이 약 0.2초 느려질 수 있습니다.\n\n"
+                + "앱의 스위치로도 켜고 끌 수 있습니다. 아래 명령어는 ADB로 제어할 때 사용하며, 앱을 삭제하기 전에는 먼저 꺼주세요.",
+            "ADB로 켜기", command + "true",
+            "ADB로 끄기", command + "false");
+    }
+
+    private void installerAdsGuide() {
+        // Wording and layout from the user: bold state, the description, then both commands (off and on).
+        String state = Tweaks.packageFrozen(this, Tweaks.INSTALLER_PAGE) ? "현재 상태: 광고 제거됨" : "현재 상태: 광고 표시됨";
+        adbDialog("앱 설치 프로그램 광고 제거",
+            TouchAppsActivity.bold(state, state),
+            "앱 설치 중에 뜨는 광고를 제거하는 기능입니다.\n시스템 앱을 임의로 변경하는 설정이기에 위험할 수 있습니다.\nShizuku나 ADB가 필요합니다.",
+            "광고 끄기",
+            "adb shell \"" + installerAdsLine(true, 0) + "\"",
+            "광고 켜기",
+            "adb shell \"" + installerAdsLine(false, 0) + "\"");
+    }
+
+    /**
+     * Text paragraphs and commands in order; a part starting with "adb " is a command box with its own copy button.
+     * ADB-needed items run through Shizuku first (installerAds); this guide is for when that can't.
+     */
+    private void adbDialog(String title, CharSequence... parts) {
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title);
         LinearLayout panel = new LinearLayout(builder.getContext());
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(24), dp(8), dp(24), 0);
-        for (String part : parts) {
-            if (part.startsWith("adb ")) codeBlock(panel, part);
+        for (CharSequence part : parts) {
+            if (part.toString().startsWith("adb ")) codeBlock(panel, part.toString());
             else block(panel, part, false);
         }
         ScrollView scroll = new ScrollView(builder.getContext());
@@ -1741,12 +2411,18 @@ public final class SetupActivity extends Activity {
      * text go in afterwards. Its descriptions stay visible in Compact (the risk is read before switching on).
      */
     private LinearLayout experimentalBox(LinearLayout parent) {
+        return outlinedFeatureBox(parent, false);
+    }
+
+    /** Shared layout for red experimental controls and the blue legacy recovery panel. */
+    private LinearLayout outlinedFeatureBox(LinearLayout parent, boolean recovery) {
+        int color = recovery ? 0xFF1A73E8 : ERROR_COLOR;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setTag(EXPERIMENTAL);
         android.graphics.drawable.GradientDrawable danger = new android.graphics.drawable.GradientDrawable();
-        danger.setColor(0x14D93025); // Faint red fill reads on both light and dark backgrounds.
-        danger.setStroke(dp(2), ERROR_COLOR);
+        danger.setColor((color & 0x00FFFFFF) | 0x14000000);
+        danger.setStroke(dp(2), color);
         danger.setCornerRadius(dp(10));
         box.setBackground(danger);
         box.setPadding(dp(14), 0, dp(14), dp(8));
@@ -1755,11 +2431,11 @@ public final class SetupActivity extends Activity {
         parent.addView(box, params);
         LinearLayout outer = section;
         section = box;
-        TextView title = text("⚠ 실험적 기능", 18);
+        TextView title = text(recovery ? "복구용 기능" : "⚠ 실험적 기능", 18);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setTextColor(ERROR_COLOR);
+        title.setTextColor(color);
         title.setPadding(0, dp(12), 0, dp(2));
-        text("시스템 설정을 바꾸는 위험할 수 있는 기능입니다.\n주의사항을 끝까지 읽은 뒤에만 켜주세요.", 14);
+        if (!recovery) text("시스템 설정을 바꾸는 위험할 수 있는 기능입니다.\n주의사항을 끝까지 읽은 뒤에만 켜주세요.", 14);
         divider(section);
         section = outer;
         return box;
@@ -1795,16 +2471,23 @@ public final class SetupActivity extends Activity {
         return view;
     }
 
-    /** Small label; the state's first part as a bold headline (red for 오류); the rest as smaller detail. */
-    private CharSequence row(String label, String state) {
+    /** Small label; active states share a green headline, while errors and approval prompts stay distinct. */
+    private CharSequence row(String label, String state, String emptyDetail) {
         int split = state.indexOf(" · ");
         String head = split < 0 ? state : state.substring(0, split);
+        boolean on = head.equals(StatusPolicy.BAR_IN_USE) || head.equals("감지 중") || head.endsWith(" 감지 중")
+            || head.equals("연결됨") || head.equals("켜짐");
+        if (on) head = "켜짐";
         boolean error = head.equals("오류");
         boolean approval = head.endsWith("승인 필요"); // "승인 필요", "기기 로그 승인 필요": red headline (user request)
+        ForegroundColorSpan stateColor = on ? new ForegroundColorSpan(night ? 0xFFAED581 : 0xFF689F38)
+            : error || approval ? new ForegroundColorSpan(ERROR_COLOR) : null;
         SpannableStringBuilder text = new SpannableStringBuilder();
         span(text, label + "\n", new AbsoluteSizeSpan(13, true), new ForegroundColorSpan(secondary));
-        span(text, head, new AbsoluteSizeSpan(18, true), new StyleSpan(android.graphics.Typeface.BOLD), error || approval ? new ForegroundColorSpan(ERROR_COLOR) : null);
-        if (split >= 0) span(text, "\n" + state.substring(split + 3), error ? null : new ForegroundColorSpan(secondary));
+        span(text, head, new AbsoluteSizeSpan(18, true), new StyleSpan(android.graphics.Typeface.BOLD), stateColor);
+        String detail = split < 0 ? emptyDetail : state.substring(split + 3);
+        if (detail.isEmpty()) detail = emptyDetail;
+        span(text, "\n" + detail, error ? null : new ForegroundColorSpan(secondary));
         return text;
     }
 
@@ -1837,21 +2520,27 @@ public final class SetupActivity extends Activity {
         view.setOnCheckedChangeListener(listener);
         name.setTextColor(view.getTextColors()); // same color as the other switch labels
         name.setOnClickListener(v -> view.toggle());
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pill(row, actionLabel, action);
+        row.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        section.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return view;
+    }
+
+    /** A small tonal button (accent at 15%) added to a row, before its switch. */
+    private TextView pill(LinearLayout row, String label, Runnable action) {
         TextView link = phrase(new TextView(this));
-        link.setText(actionLabel); link.setTextSize(14); link.setTextColor(accent);
+        link.setText(label); link.setTextSize(14); link.setTextColor(accent);
         link.setOnClickListener(v -> action.run());
         LinearLayout.LayoutParams linkParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         link.setPadding(dp(14), dp(6), dp(14), dp(6));
         android.graphics.drawable.GradientDrawable fill = new android.graphics.drawable.GradientDrawable();
-        fill.setCornerRadius(dp(16)); fill.setColor((accent & 0x00FFFFFF) | 0x26000000); // accent at 15%
+        fill.setCornerRadius(dp(16)); fill.setColor((accent & 0x00FFFFFF) | 0x26000000);
         link.setBackground(new android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf((accent & 0x00FFFFFF) | 0x40000000), fill, null));
         linkParams.rightMargin = dp(10);
-        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(link, linkParams);
-        row.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        section.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return view;
+        return link;
     }
 
     /** A flat rounded button: card-colored on the page, a light fill inside a card. No raised shadow. */
@@ -1908,7 +2597,6 @@ public final class SetupActivity extends Activity {
         int[] area = BarService.area(this, landscape(), screen[0], screen[1]);
         for (int i = 0; i < 4; i++) areaSliders[i].show(area[i]);
         holdSlider.show(BarService.holdMs(this));
-        settleSlider.show(TouchArea.settle(preferences.getInt(TouchArea.SETTLE_KEY, TouchArea.SETTLE)));
     }
 
     private static final class Slider {
@@ -2046,119 +2734,201 @@ public final class SetupActivity extends Activity {
         }
     }
 
-    private static final String NOTHING = "아무것도 하지 않기 (기본)";
+    private void chooseApp() { choose(TouchAppsActivity.PICK_TARGET); }
 
-    private void chooseApp() { chooseApp(false); }
+    /** The power long press / Power Bridge double press target: the same list, Gemini Assistant first (user request). */
+    private void choose(int pick) { startActivity(new Intent(this, TouchAppsActivity.class).putExtra(TouchAppsActivity.EXTRA_PICK, pick)); }
 
-    /** twice: the power double-press target. Same app list; "nothing" (null component) first, the default. */
-    private void chooseApp(boolean twice) {
-        Map<String, AppChoice> byPackage = new LinkedHashMap<>();
-        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        for (ResolveInfo info : getPackageManager().queryIntentActivities(launcher, 0)) {
-            if (!info.activityInfo.exported || getPackageName().equals(info.activityInfo.packageName)) continue;
-            String label = info.loadLabel(getPackageManager()).toString();
-            String component = new ComponentName(info.activityInfo.packageName, info.activityInfo.name).flattenToString();
-            byPackage.putIfAbsent(info.activityInfo.packageName, new AppChoice(label, component));
+    /**
+     * The switch (qa/power-wallet-20261202): ColorOS's double press follows the Power Bridge's quick-start flag, not the
+     * wallet settings, so no Shizuku or ADB. Without the bridge, turning it on shows the install guide (user request).
+     */
+    private void bridgeDouble(boolean on) {
+        if (bridgeResetRunning) { setSynced(bridgeSwitch, BarService.bridgeDouble(this)); return; }
+        if (on && !PowerDoubleActivity.bridgeInstalled(this)) { setSynced(bridgeSwitch, false); bridgeInstallGuide(); return; }
+        bridgeSwitch.setEnabled(false);
+        bridgeWrites++; // any read already under way is now stale
+        Context app = getApplicationContext();
+        new Thread(() -> { // the bridge may have to start its process first
+            Boolean now = PowerDoubleActivity.bridgeFlag(app, on);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                bridgeSwitch.setEnabled(true);
+                if (now != null) preferences.edit().putBoolean(BarService.BRIDGE_DOUBLE, now).apply();
+                else Toast.makeText(this, "Power Bridge에 연결하지 못했습니다.\nPower Bridge를 다시 설치해주세요.", Toast.LENGTH_LONG).show();
+                setSynced(bridgeSwitch, BarService.bridgeDouble(this));
+                refresh();
+            });
+        }, "PadBridgeFlag").start();
+    }
+
+    /** Switch changes made on this screen; a read that started before one of them is stale and dropped. */
+    private int bridgeWrites;
+
+    /**
+     * The switch shows the bridge's stored flag (also after a bridge reinstall, which resets it to off). Device
+     * (2026-12-02): a read started at onResume (the bridge process may first have to start) answered after the user had
+     * already switched on, and put the switch's state back to off; so only a read with no switch change since applies.
+     */
+    private void syncBridgeFlag() {
+        if (bridgeResetRunning) return;
+        Context app = getApplicationContext();
+        int writes = bridgeWrites;
+        new Thread(() -> {
+            // No bridge is a known off state; a failed read of an installed bridge is unknown.
+            Boolean stored = PowerDoubleActivity.bridgeInstalled(app) ? PowerDoubleActivity.bridgeFlag(app, null) : Boolean.FALSE;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || writes != bridgeWrites) return;
+                if (stored == null) {
+                    Toast.makeText(this, "Power Bridge 상태 조회 실패\n기존 설정을 유지합니다.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (stored == BarService.bridgeDouble(this)) return;
+                preferences.edit().putBoolean(BarService.BRIDGE_DOUBLE, stored).apply();
+                setSynced(bridgeSwitch, stored);
+                refresh();
+            });
+        }, "PadBridgeSync").start();
+    }
+
+    private boolean bridgeResetRunning;
+
+    /** Reset/uninstall must wait for the bridge to turn off, without blocking the UI or clearing an unknown flag. */
+    private void withBridgeOff(Runnable next) {
+        if (bridgeResetRunning) return;
+        if (!bridgeSwitch.isEnabled()) {
+            Toast.makeText(this, "Power Bridge 설정 변경 중입니다. 잠시 후 다시 시도해주세요.", Toast.LENGTH_SHORT).show();
+            return;
         }
-        ArrayList<AppChoice> choices = new ArrayList<>(byPackage.values());
-        Collator order = Collator.getInstance();
-        choices.sort((a, b) -> order.compare(a.label, b.label));
-        choices.add(0, new AppChoice(twice ? "서클 투 서치 (빠른 실행)" : "서클 투 서치 (기본 · 빠른 실행)", ""));
-        if (twice) choices.add(0, new AppChoice(NOTHING, null));
-        ArrayAdapter<AppChoice> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, choices);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(16), 0, dp(16), 0);
-        EditText search = new EditText(this);
-        search.setHint("앱 이름으로 검색"); search.setSingleLine(true);
-        panel.addView(search, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        ListView list = new ListView(this);
-        list.setAdapter(adapter);
-        panel.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340)));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(twice ? "두 번 누르면 열 앱" : "연결할 앱 선택")
-            .setView(panel).setNegativeButton("취소", null).create();
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { adapter.getFilter().filter(s); }
-            @Override public void afterTextChanged(Editable value) { }
-        });
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            AppChoice choice = adapter.getItem(position);
-            if (choice == null) return;
-            SharedPreferences.Editor edit = preferences.edit();
-            if (twice) {
-                if (choice.component == null) edit.remove(BarService.POWER_DOUBLE_TARGET).remove(BarService.POWER_DOUBLE_LABEL);
-                else edit.putString(BarService.POWER_DOUBLE_TARGET, choice.component).putString(BarService.POWER_DOUBLE_LABEL, choice.label);
-            } else if (choice.component.isEmpty()) edit.remove(MainActivity.TARGET_COMPONENT).remove(MainActivity.TARGET_LABEL);
-            else edit.putString(MainActivity.TARGET_COMPONENT, choice.component).putString(MainActivity.TARGET_LABEL, choice.label);
-            edit.apply();
-            if (twice) { BarService.refreshConfiguration(); approveIfNeeded(); }
+        bridgeResetRunning = true;
+        bridgeSwitch.setEnabled(false);
+        bridgeWrites++; // invalidate a read already in flight
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            Boolean result = PowerDoubleActivity.bridgeInstalled(app) ? PowerDoubleActivity.bridgeFlag(app, false) : Boolean.FALSE;
+            boolean off = Boolean.FALSE.equals(result);
+            if (off) preferences.edit().putBoolean(BarService.BRIDGE_DOUBLE, false).apply();
+            runOnUiThread(() -> {
+                bridgeResetRunning = false;
+                if (isFinishing() || isDestroyed()) return;
+                bridgeSwitch.setEnabled(true);
+                if (!off) {
+                    Toast.makeText(this, "Power Bridge를 끄지 못했습니다. 다시 시도해주세요.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                setSynced(bridgeSwitch, false);
+                next.run();
+            });
+        }, "PadBridgeOff").start();
+    }
+
+    private boolean installingBridge;
+
+    private final Runnable bridgeInstallResult = () -> {
+        if (isFinishing() || isDestroyed() || !hasWindowFocus()) return;
+        String message = AppUpdate.takeBridgeInstallResult(this);
+        if (message != null) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
             refresh();
-            dialog.dismiss();
-        });
-        dialog.show();
+        }
+    };
+
+    private void checkBridgeInstallResult() {
+        status.removeCallbacks(bridgeInstallResult);
+        status.postDelayed(bridgeInstallResult, 300); // allow the package manager to finish the return transition
+    }
+
+    /** 설치 (user request): the pinned bridge release from GitHub through the updater, then Android's confirmation. */
+    private void installBridge() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this, "이 앱의 설치 허용을 켠 뒤 다시 눌러주세요.", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        if (installingBridge) return;
+        installingBridge = true;
+        Toast.makeText(this, "Power Bridge를 내려받는 중입니다.", Toast.LENGTH_SHORT).show();
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            String failure = null;
+            try { AppUpdate.install(app, AppUpdate.bridge()); }
+            catch (java.security.GeneralSecurityException mismatch) { failure = "내려받은 파일 검증에 실패했습니다. 다시 시도해주세요."; }
+            catch (Exception failed) { failure = "Power Bridge를 내려받지 못했습니다 (" + failed.getClass().getSimpleName() + ")."; }
+            String message = failure;
+            runOnUiThread(() -> {
+                installingBridge = false;
+                if (message != null) Toast.makeText(app, message, Toast.LENGTH_LONG).show();
+            });
+        }, "PadBridgeInstall").start();
+    }
+
+    /**
+     * 삭제 (user request): the double press off first (ColorOS keeps the bridge's last answer, so an uninstall while on
+     * would leave the 200 ms single-press wait), then the bridge's app info page for Android's own uninstall.
+     */
+    private void removeBridge() {
+        withBridgeOff(this::finishRemoveBridge);
+    }
+
+    private void finishRemoveBridge() {
+        refresh();
+        Toast.makeText(this, "\u0027제거\u0027를 눌러 Power Bridge를 삭제해주세요.", Toast.LENGTH_LONG).show();
+        startActivity(freshSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:" + PowerDoubleActivity.BRIDGE_PACKAGE)));
+    }
+
+    /** First turn-on without the bridge (user request): what it is and how to install it. */
+    private void bridgeInstallGuide() {
+        showPhrased(new AlertDialog.Builder(this).setTitle("Power Bridge 설치 필요")
+            .setMessage(TouchAppsActivity.bold("OpdCTS Bridge APK를 먼저 설치해주세요.\n\n"
+                + "ColorOS는 전원 버튼을 두 번 누르면 지갑 앱(com.heytap.tas)만 엽니다.\n"
+                + "Bridge 앱이 그 이름으로 설치되어 호출을 받아 OpdCTS로 넘깁니다.\n"
+                + "권한이 없는 작은 앱이며, 인터넷을 쓰지 않습니다.\n"
+                + "OPPO 지갑이 이미 설치된 기기에는 설치할 수 없습니다.\n\n"
+                + "설치 중 '개발자 신원 미인증(Developer identity not verified)'이나 "
+                + "'개인정보 수집 위험(Risk of information collection)' 경고창이 뜰 수 있습니다.\n\n"
+                + "설치한 뒤 이 스위치를 다시 켜주세요.", "OpdCTS Bridge APK"))
+            .setPositiveButton("설치", (dialog, which) -> installBridge())
+            .setNegativeButton("닫기", null));
     }
 
     /** 일부 앱에서 하단 영역 인식 강제 사용: the app list is its own screen (TouchAppsActivity). */
     private void chooseTouchApps() { startActivity(new Intent(this, TouchAppsActivity.class)); }
-
-    private static final class AppChoice {
-        final String label, component;
-        AppChoice(String label, String component) { this.label = label; this.component = component; }
-        @Override public String toString() { return label; }
-    }
 
     private void setSynced(Switch view, boolean checked) {
         syncing = true;
         try { view.setChecked(checked); } finally { syncing = false; }
     }
 
-    /** consent: the switch asked to turn on; it turns on only through the accept button. */
-    private void doubleRisks(boolean consent) {
-        String restore = "adb shell settings delete global " + PowerButton.SHORT + "\nadb shell settings delete global " + PowerButton.DOUBLE;
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("전원 버튼 두 번 누르기 주의사항");
-        LinearLayout panel = new LinearLayout(builder.getContext());
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(24), dp(8), dp(24), 0);
-        block(panel, "ColorOS에는 전원 버튼 두 번 누르기 기능이 없습니다.\n그래서 이 앱이 시스템 전원 버튼 설정 두 개를 바꿔 만듭니다."
-            + "\n\n• 한 번 누르기\n  시스템 동작을 '아무것도 안 함'으로 바꾸고,\n  이 앱이 접근성으로 화면을 대신 끕니다."
-            + "\n• 두 번 누르기\n  시스템이 두 번째 누름을 기다리게 하고,\n  기기 로그로 감지해 선택한 앱을 엽니다.", false);
-        block(panel, "알아둘 점"
-            + "\n\n1. 두 번째 누름을 기다리느라\n   화면이 꺼지기까지 약 0.3초 늦어집니다."
-            + "\n\n2. 기기 로그 연결이 끊기거나 접근성이 꺼지면\n   앱이 원래 설정으로 자동 복구합니다."
-            + "\n\n3. 앱이 갑자기 종료되면\n   (최근 앱 '모두 닫기', 메모리 정리)\n   다시 실행될 때까지 몇 초 동안\n   전원 버튼으로 화면이 꺼지지 않을 수 있습니다.\n   최근 앱에서 이 앱 카드를 잠가 두세요."
-            + "\n\n4. 특히 '강제 종료'를 하면 접근성이 꺼진 채\n   앱이 다시 실행되지 않습니다.\n   그동안 전원 버튼으로 화면이 꺼지지 않습니다.\n   (화면 자동 꺼짐은 동작합니다)\n   이 설정 화면을 열거나, 빠른 설정을 내려\n   타일이 보이게 하면 바로 원래대로 돌아갑니다."
-            + "\n\n5. 앱은 잠금이 풀린 화면에서만 엽니다.\n   꺼진 화면이나 잠금 화면에서 두 번 누르면\n   화면만 켜진 채로 있습니다."
-            + "\n\n6. 화면 켜기와 길게 눌러 Gemini Assistant 열기는\n   그대로입니다."
-            + "\n\n7. 재부팅하면 첫 잠금 해제 전에 원래 설정으로 돌아가고,\n   기기 로그를 승인하면 다시 적용됩니다.\n   자동 실행이 꺼져 있거나 강제 종료 뒤라면\n   이 복구가 동작하지 않을 수 있습니다."
-            + "\n\n8. 실행할 앱이 '아무것도 하지 않기'이면\n   설정을 바꾸지 않아 전원 버튼은 원래대로 동작합니다.", false);
-        block(panel, new SpannableStringBuilder()
-            .append("앱을 삭제하기 전에는 반드시 이 기능을 먼저 끄세요.", new StyleSpan(android.graphics.Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            .append("\n켠 채로 삭제하거나 앱이 계속 실행되지 못하면\n전원 버튼으로 화면이 꺼지지 않는 상태가 남을 수 있습니다.\n그때는 컴퓨터에서 아래 명령으로 되돌리세요."), false);
-        block(panel, restore, true);
-        ScrollView scroll = new ScrollView(builder.getContext());
-        scroll.addView(panel);
-        builder.setView(scroll).setNeutralButton("복구 명령 복사", (dialog, which) -> {
-            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("전원 버튼 설정 복구", restore));
-            Toast.makeText(this, "명령을 복사했습니다.", Toast.LENGTH_SHORT).show();
-        });
-        if (consent) builder.setPositiveButton("이해했고 켜기", (dialog, which) -> {
-            BarService.setDoublePress(this, true);
-            setSynced(doubleSwitch, true);
-            approveIfNeeded();
-            if (!BarService.doubleTarget(this)) Toast.makeText(this, "두 번 누르면 열 앱을 선택해야 적용됩니다.", Toast.LENGTH_LONG).show();
-            refresh();
-        }).setNegativeButton("취소", null);
-        else builder.setNegativeButton("닫기", null);
-        builder.show();
+    /** Recovery only for users of the removed, log-based experimental feature. */
+    private void restoreLegacyPower() {
+        boolean pending = PowerButton.applied(this);
+        boolean restored = BarService.restoreLegacyDouble(this);
+        refresh();
+        if (restored) {
+            Toast.makeText(this, pending ? "이전 버전의 전원 버튼 설정을 원래대로 복구했습니다."
+                : "복구할 이전 버전 전원 버튼 설정이 없습니다.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        adbDialog("이전 버전 전원 버튼 설정 복구",
+            "전원 버튼 설정을 복구하지 못했습니다.\n보안 설정 쓰기 권한을 부여한 뒤 복구 버튼을 다시 눌러주세요.\n\n"
+                + "PC의 ADB로 아래 두 명령어를 실행해 직접 복구할 수도 있습니다.",
+            "한 번 누르기 복구", "adb shell settings delete global " + PowerButton.SHORT,
+            "두 번 누르기 복구", "adb shell settings delete global " + PowerButton.DOUBLE);
     }
 
     private String doubleState() {
-        if (!BarService.doublePress(this)) return "꺼짐 · 전원 버튼은 원래대로 동작";
-        if (!BarService.doubleTarget(this)) return "대기 · 열 앱이 '아무것도 하지 않기'라 전원 버튼은 원래대로 동작";
-        if (PowerButton.applied(this)) return "적용됨 · 한 번 누르면 이 앱이 화면을 끄고, 두 번 누르면 선택한 앱을 엽니다";
-        if (!BootRecovery.permitted(this) || !BarService.logsPermitted(this)) return "권한 필요 · 최초 ADB 설정 안내 참고";
-        return "대기 · 기기 로그가 연결되면 적용 · 그 전까지 전원 버튼은 원래대로 동작";
+        if (PowerButton.applied(this)) return "이전 버전 설정 복구 필요 · 도구 → 실험적 기능에서 복구해주세요";
+        if (BarService.bridgeDouble(this)) return PowerDoubleActivity.bridgeInstalled(this)
+            ? "켜짐 · ColorOS 두 번 누르기 → Power Bridge → 선택한 기능 (기기 로그 없음)"
+            : "Power Bridge 앱 필요 · 설치 전까지 두 번 눌러도 아무 일도 일어나지 않음";
+        return "꺼짐 · 전원 버튼은 원래대로 동작";
+    }
+
+    private void runChanged(boolean checked) {
+        if (syncing) return;
+        if (checked) begin();
+        else BarService.stop(this);
+        refresh();
     }
 
     private void begin() {
@@ -2307,11 +3077,49 @@ public final class SetupActivity extends Activity {
             Toast.makeText(this, "보안 설정 쓰기 권한이 필요합니다.\n최초 ADB 설정 안내를 확인해주세요.", Toast.LENGTH_LONG).show();
     }
 
+    /**
+     * 앱 삭제 전 되돌리기 (user request): Android runs nothing of an app at its uninstall, so the system settings it
+     * journaled (bar gesture, home and screen-recognition keys, power keys, forced rotation) are given back here first.
+     * Kept: 편의 기능 (the user's own choices) and what only ADB changed (Breeno disabled, the assistant role).
+     */
+    private void uninstallPrompt() {
+        showPhrased(new AlertDialog.Builder(this).setTitle("앱 삭제 전 되돌리기")
+            .setMessage("이 앱을 끄고, 이 앱이 바꾼 시스템 설정을 원래대로 되돌립니다.\n"
+                + "· 하단 바 길게 누르기와 화면 인식 설정\n"
+                + "· 전원 버튼 설정 (두 번 눌러 앱 열기 포함)\n"
+                + "· 화면 회전 설정\n\n"
+                + "그다음 앱 정보 화면에서 '제거'를 눌러 삭제해주세요.\n"
+                + "ADB로 바꾼 Breeno 비활성화와 기본 어시스턴트는 README의 명령어로 되돌릴 수 있습니다.")
+            .setPositiveButton("되돌리기", (dialog, which) -> prepareUninstall())
+            .setNegativeButton("취소", null));
+    }
+
+    private void prepareUninstall() {
+        withBridgeOff(this::finishPrepareUninstall);
+    }
+
+    private void finishPrepareUninstall() {
+        preferences.edit().putBoolean(BarService.POWER, false).putBoolean(BarService.POWER_DOUBLE, false)
+            .putBoolean(BootRecovery.OPTION, false).remove(BootRecovery.TEMP_OPTION)
+            .remove(BarService.ROTATION_FORCE).remove(BarService.ROTATION_APPS).apply();
+        BootRecovery.stop(this);
+        BarService.stop(this); // bar gesture, home and screen-recognition keys (its own toast on failure)
+        Alerts.logRestored(this);
+        boolean restored = BarService.restoreRotation(this) & PowerButton.restore(this) & BarGesture.restore(this);
+        refresh();
+        if (!restored) {
+            Toast.makeText(this, "시스템 설정을 모두 되돌리지 못했습니다.\n권한을 확인한 뒤 다시 시도해주세요.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "되돌렸습니다. '제거'를 눌러 삭제해주세요.", Toast.LENGTH_LONG).show();
+        startActivity(freshSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:" + getPackageName())));
+    }
+
     private void resetPrompt() {
         showPhrased(new AlertDialog.Builder(this).setTitle("모든 설정 초기화")
             .setMessage("이 앱의 설정을 모두 처음 상태로 되돌립니다.\n"
                 + "실행 방식, 터치 영역, 전원 버튼, 알림,\n"
-                + "고급 설정이 모두 기본값으로 바뀝니다.\n\n"
+                + "편의 기능과 실험적 기능 설정이 모두 기본값으로 바뀝니다.\n\n"
                 + "ADB로 준 권한과 기기 로그 승인은 그대로입니다.")
             .setPositiveButton("초기화", (dialog, which) -> resetSettings())
             .setNegativeButton("취소", null));
@@ -2323,13 +3131,18 @@ public final class SetupActivity extends Activity {
      * (recents lock, auto-start), which are state rather than settings.
      */
     private void resetSettings() {
+        withBridgeOff(this::finishResetSettings);
+    }
+
+    private void finishResetSettings() {
         if (BarService.overlayMode(this)) setOverlayMode(false); // back under accessibility first
         SharedPreferences.Editor edit = preferences.edit();
         for (String key : new String[]{BarService.MODE, BarService.POWER, BarService.POWER_LOCKED, BarService.POWER_DOUBLE,
                 BarService.POWER_DOUBLE_TARGET, BarService.POWER_DOUBLE_LABEL, BarService.TOUCH_APPS_ON, BarService.TOUCH_APPS,
-                BarService.FAST_RECOVER, BootRecovery.OPTION, BootRecovery.TEMP_OPTION, MainActivity.TARGET_COMPONENT, MainActivity.TARGET_LABEL,
-                DrawerActivity.ACTION, TouchArea.HOLD_KEY, TouchArea.SETTLE_KEY, Alerts.ISLAND, Alerts.LOG, Alerts.UPDATE,
-                UPDATE_AUTO, UPDATE_BETA, COMPACT, "show_area", "show_recent"})
+                BarService.POWER_TARGET, BarService.POWER_TARGET_LABEL, BarService.BRIDGE_DOUBLE, BarService.BRIDGE_TARGET, BarService.BRIDGE_TARGET_LABEL,
+                BarService.TOUCH_BAR_LOG, BarService.ROTATION_FORCE, BarService.ROTATION_APPS, BootRecovery.OPTION, BootRecovery.TEMP_OPTION, MainActivity.TARGET_COMPONENT, MainActivity.TARGET_LABEL,
+                DrawerActivity.ACTION, TouchArea.HOLD_KEY, TouchArea.SETTLE_KEY, Alerts.ISLAND, Alerts.LOG, Alerts.UPDATE, Alerts.ACCESSIBILITY,
+                UPDATE_AUTO, UPDATE_BETA, COMPACT, TouchAppsActivity.SHOW_SYSTEM, "show_area", "show_recent"})
             edit.remove(key);
         for (boolean landscape : new boolean[]{false, true})
             for (String field : TouchArea.FIELDS) edit.remove(TouchArea.key(landscape, field));
@@ -2383,23 +3196,37 @@ public final class SetupActivity extends Activity {
 
     /** ColorOS keeps "자동 실행" behind a system-only permission; open Settings with the exact path instead. */
     private void openAutoStart() {
-        // Device (ColorOS 17): every page that lists auto-start (com.oplus.battery StartupAppListActivity,
-        // OptimizationAutoStartActivity) and Settings' 앱 page require OPPO's signature permission, and Settings' main
-        // page reopens its last sub-page (often Wi-Fi). Settings search is public: open it with the term on the clipboard.
+        if (searchSettings("자동 실행", "OpdCTS를")) waitingAutoStart = true;
+    }
+
+    /**
+     * 관련 실행 (user request): ColorOS blocked this app from waking Google (device log after a reboot:
+     * "OplusAppStartupManager: prevent start com.google.android.googlequicksearchbox … GsaPublicContentProvider"), so the
+     * first Gemini call could be slow. Like 자동 실행, the setting is neither readable nor openable directly.
+     */
+    private void openRelatedStart() { if (searchSettings("관련 실행", "Google을")) waitingRelatedStart = true; }
+
+    /**
+     * Device (ColorOS 17): every page that lists auto-start (com.oplus.battery StartupAppListActivity,
+     * OptimizationAutoStartActivity) and Settings' 앱 page require OPPO's signature permission, and Settings' main
+     * page reopens its last sub-page (often Wi-Fi). Settings search is public: open it with the term on the clipboard.
+     */
+    /** apps: who to switch on, with its particle ("OpdCTS를"). Both terms end in 실행, so '을' fits. */
+    private boolean searchSettings(String term, String apps) {
         try {
-            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("자동 실행", "자동 실행"));
+            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(term, term));
             startActivity(freshSettings(Settings.ACTION_APP_SEARCH_SETTINGS));
-            Toast.makeText(this, "검색창을 길게 눌러 '자동 실행'을 붙여넣고,\n결과에서 OpdCTS를 켜주세요.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "검색창을 길게 눌러 '" + term + "'을 붙여넣고,\n결과에서 " + apps + " 켜주세요.", Toast.LENGTH_LONG).show();
         } catch (ActivityNotFoundException | SecurityException unavailable) {
             try {
                 startActivity(freshSettings(Settings.ACTION_SETTINGS));
-                Toast.makeText(this, "설정 → 앱 → 자동 실행에서\nOpdCTS를 켜주세요.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "설정 → 앱 → " + term + "에서\n" + apps + " 켜주세요.", Toast.LENGTH_LONG).show();
             } catch (ActivityNotFoundException | SecurityException missing) {
                 Toast.makeText(this, "설정 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
-                return;
+                return false;
             }
         }
-        waitingAutoStart = true;
+        return true;
     }
 
     /** App info, where the ⋮ menu holds '제한된 설정 허용' (shown only while the restriction applies). */
@@ -2465,6 +3292,36 @@ public final class SetupActivity extends Activity {
             .setNeutralButton("나중에", null));
     }
 
+    /** The user's "켜져 있음" for 관련 실행; a later blocked Google wake-up outranks it. */
+    private static final String RELATED_CONFIRMED_AT = "related_confirmed_at";
+
+    private static final String WAITING_RELATED_START = "waiting_related_start";
+    private boolean waitingRelatedStart;
+
+    private void confirmRelatedStart() {
+        preferences.edit().putLong(RELATED_CONFIRMED_AT, System.currentTimeMillis()).apply();
+        refresh();
+    }
+
+    /** Back from the Settings search (user request, as for 자동 실행): the only "on" signal is the user's own answer. */
+    private void askRelatedStartConfirmed() {
+        if (!waitingRelatedStart) return;
+        waitingRelatedStart = false;
+        showPhrased(new AlertDialog.Builder(this).setTitle("관련 실행 확인")
+            .setMessage("관련 실행 목록에서 Google을 켰나요?")
+            .setPositiveButton("설정 완료", (dialog, which) -> confirmRelatedStart())
+            .setNegativeButton("다시 시도", (dialog, which) -> openRelatedStart())
+            .setNeutralButton("나중에", null));
+    }
+
+    private void relatedStartPrompt() {
+        showPhrased(new AlertDialog.Builder(this).setTitle("관련 실행")
+            .setMessage("설정 → 앱 → 관련 실행에서\nGoogle을 켠 뒤 이 화면으로 돌아와주세요.\n\n이미 켜져 있다면 ‘켜져 있음’을 누르세요.\nGoogle이 다시 막히면 다시 알려드립니다.")
+            .setPositiveButton("설정 열기", (dialog, which) -> openRelatedStart())
+            .setNeutralButton("켜져 있음", (dialog, which) -> confirmRelatedStart())
+            .setNegativeButton("닫기", null));
+    }
+
     private static final String RECENT_LOCKED_AT = "recent_locked_at";
 
     /**
@@ -2526,6 +3383,26 @@ public final class SetupActivity extends Activity {
             .setNegativeButton("닫기", null));
     }
 
+    /** ColorOS's long press to Breeno: the gesture bar's switch, or the home button's in 3-button navigation. */
+    private boolean breenoGestureOn() {
+        try {
+            return Settings.Secure.getInt(getContentResolver(),
+                BarGesture.threeButton(this) ? BarGesture.HOME_KEY : BarGesture.GESTURE_KEY, -1) == 1;
+        } catch (RuntimeException unreadable) { return false; }
+    }
+
+    /**
+     * Device (ColorOS 17 Settings): Settings$NavigationModeSettingsActivity is exported without a permission and shows the
+     * 시스템 탐색 page (NavigationBarSettingsFragment); the highlight key scrolls to the Breeno long-press switch
+     * (gesture_side_wake_cui for the gesture bar, long_press_home_wake_assistant_key for 3-button navigation).
+     */
+    private void openBreenoGestureSetting() {
+        Intent page = new Intent("com.android.settings.NAVIGATION_MODE_SETTINGS")
+            .putExtra(":settings:fragment_args_key", BarGesture.threeButton(this) ? "long_press_home_wake_assistant_key" : "gesture_side_wake_cui");
+        Toast.makeText(this, "'Breeno를 활성화하려면 … 길게 누르세요'를 꺼주세요.", Toast.LENGTH_LONG).show();
+        if (!Tweaks.start(this, page)) Toast.makeText(this, "시스템 탐색 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+    }
+
     /** Lists missing prerequisites; each row opens where it is fixed. Changes no system setting. */
     private void refreshWarnings() {
         warnings.removeAllViews();
@@ -2545,6 +3422,11 @@ public final class SetupActivity extends Activity {
             warn("접근성이 작동하지 않습니다", "권한을 새로 받은 뒤 멈출 수 있습니다.\n눌러서 OpdCTS를 껐다가 다시 켜주세요.", this::openAccessibility);
         if (!BootRecovery.permitted(this))
             warn("보안 설정 쓰기 권한이 없습니다", "재부팅 후 자동 복구와 ColorOS 기본 하단 바에 필요합니다.\n눌러서 ADB 설정 안내 보기", this::adbHelp);
+        // 하단 영역 인식 without ADB: the app cannot switch ColorOS's own long press to Breeno off (that needs 보안 설정 쓰기),
+        // so a long press on the area may open Breeno too. The user turns it off on the page this opens (user request).
+        if (!BarService.nativeMode(this) && BarService.enabled(this) && !BootRecovery.permitted(this)
+                && !LogSession.breenoDisabled(this) && breenoGestureOn())
+            warn("Breeno 길게 누르기가 켜져 있습니다", "하단 영역을 길게 누르면 Breeno가 함께 열릴 수 있습니다.\n눌러서 'Breeno를 활성화하려면 … 길게 누르세요'를 꺼주세요.", this::openBreenoGestureSetting);
         if (BarService.logsWanted(this) && !BarService.logsPermitted(this))
             warn("기기 로그 권한이 없습니다", "ColorOS 기본 하단 바와 전원 버튼에 필요합니다.\n눌러서 ADB 설정 안내 보기", this::adbHelp);
         else if (BarService.logsWanted(this) && BarService.serviceRunning() && BarService.logState() == LogSession.OFF)
@@ -2561,6 +3443,16 @@ public final class SetupActivity extends Activity {
             warn("이번 부팅에서 자동 실행이 차단되었습니다", "재부팅 후 접근성이 꺼질 수 있습니다.\n설정 → 앱 → 자동 실행에서 이 앱을 켜주세요.", this::autoStartPrompt);
         } else if (!autoStartConfirmed)
             warn("자동 실행이 켜져 있는지 확인해주세요", "꺼져 있으면 재부팅 후 접근성이 꺼질 수 있습니다.\n앱이 이 설정을 직접 읽을 수 없어 한 번 확인이 필요합니다.", this::autoStartPrompt);
+        // 관련 실행 (user request, like 자동 실행): ColorOS hides it too. A blocked Google wake-up after the last confirmation
+        // is a hard warning; without any signal or confirmation, a reminder.
+        long relatedBlocked = preferences.getLong(GeminiSession.RELATED_BLOCKED_AT, 0);
+        long relatedConfirmed = preferences.getLong(RELATED_CONFIRMED_AT, 0), relatedStarted = preferences.getLong(GeminiSession.RELATED_OK_AT, 0);
+        // Only the user's confirmation clears a recorded block: a later wake-up also succeeds while Google already runs
+        // (review), so it proves nothing about 관련 실행.
+        if (relatedBlocked > relatedConfirmed)
+            warn("관련 실행에서 Google이 막혔습니다", "Gemini가 늦게 열리거나 열리지 않을 수 있습니다.\n눌러서 관련 실행에서 Google을 켜주세요.", this::relatedStartPrompt);
+        else if (relatedConfirmed == 0 && relatedStarted == 0)
+            warn("관련 실행에서 Google이 켜져 있는지 확인해주세요", "꺼져 있으면 Gemini가 늦게 열릴 수 있습니다.\n앱이 이 설정을 직접 읽을 수 없어 한 번 확인이 필요합니다.", this::relatedStartPrompt);
         if (cleanupKilled())
             // Re-approval only matters when an option reads device logs (ColorOS bar, power button).
             warn("최근 앱 정리로 앱이 종료되었습니다", (BarService.logsWanted(this) ? "기기 로그를 다시 승인해야 합니다.\n" : "") + "최근 앱에서 이 앱 카드를 잠가 두면 막을 수 있습니다.\n눌러서 방법 보기", this::recentLockPrompt);
@@ -2584,15 +3476,252 @@ public final class SetupActivity extends Activity {
         warnings.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
+    /**
+     * 권한 상태 확인 (user request; was 권한과 의존성 확인): every permission and outside state this app depends on, in one list.
+     * Marks (user request): ✓ yellow-green in a good state, ✗ red when the current mode needs it, □ black otherwise
+     * (not needed in this mode and not in a good state, or unknown). No explanations in parentheses.
+     */
+    private void dependencyCheck() {
+        android.text.SpannableStringBuilder list = new android.text.SpannableStringBuilder();
+        String missing = dependencyRows(list);
+        showPermissionStatus(missing);
+        // Legend below a full-width rule (user request), one line per mark, each mark in its own colour.
+        int rule = list.length();
+        list.append(" \n");
+        int ruleColor = night ? 0x33FFFFFF : 0x22000000, ruleWidth = Math.max(1, dp(1));
+        list.setSpan((android.text.style.LineBackgroundSpan) (canvas, paint, left, right, top, baseline, bottom, text, start, end, line) -> {
+            int color = paint.getColor(); float width = paint.getStrokeWidth();
+            paint.setColor(ruleColor); paint.setStrokeWidth(ruleWidth);
+            float y = (top + bottom) / 2f;
+            canvas.drawLine(left, y, right, y, paint);
+            paint.setColor(color); paint.setStrokeWidth(width);
+        }, rule, rule + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        mark(list, Boolean.TRUE); list.append("정상\n");
+        mark(list, Boolean.FALSE); list.append("확인 필요\n");
+        mark(list, null); list.append("지금 방식에서는 필요 없음");
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("권한 상태 확인").setMessage(list)
+            .setPositiveButton("닫기", null).setNeutralButton("새로 고침", (d, which) -> dependencyCheck());
+        Runnable fix = missing == null ? null : dependencyFix(missing);
+        if (fix != null) dialog.setNegativeButton(missing + " 설정", (d, which) -> fix.run());
+        dialog.show();
+    }
+
+    /** Appends every row to list; returns the topmost ✗ row's label, or null when nothing needs action. */
+    private String dependencyRows(android.text.SpannableStringBuilder list) {
+        boolean nativeMode = BarService.nativeMode(this);
+        java.util.function.Consumer<String> heading = title -> {
+            if (list.length() > 0) list.append('\n');
+            int start = list.length();
+            list.append(title).append('\n');
+            list.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, list.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        };
+        interface Row { void add(String label, Boolean ok, String value); }
+        String[] firstMissing = {null}; // the topmost ✗ row: the button left of 닫기 goes to fix it (user request)
+        Row row = (label, ok, value) -> {
+            if (Boolean.FALSE.equals(ok) && firstMissing[0] == null) firstMissing[0] = label;
+            mark(list, ok); list.append(label).append(": ").append(value).append('\n');
+        };
+
+        heading.accept("권한");
+        boolean registered = BarService.accessibilityRegistered(this);
+        row.add("접근성", BarService.overlayMode(this) ? good(registered) : Boolean.valueOf(registered),
+            registered ? (BarService.serviceRunning() ? "켜짐, 연결됨" : "켜짐, 연결 대기") : "꺼짐");
+        boolean secure = BootRecovery.permitted(this);
+        row.add("보안 설정 쓰기", secure, secure ? "부여됨" : "없음");
+        boolean logs = BarService.logsPermitted(this);
+        // In use, the permission alone is not enough: an unapproved (or dropped) session needs action too (user request).
+        row.add("기기 로그", BarService.logsWanted(this) ? Boolean.valueOf(logs && BarService.logState() == LogSession.ACTIVE) : good(logs), (logs ? "부여됨" : "없음") + ", " + logState().replace(" · ", ", "));
+        boolean notify = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        row.add("알림", good(notify), notify ? "허용" : "꺼짐");
+        boolean battery = getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
+        row.add("배터리 최적화 제외", battery, battery ? "제외됨" : "최적화 대상");
+        boolean overlay = Settings.canDrawOverlays(this);
+        boolean overlayNeeded = BarService.overlayMode(this) || BarService.forcedRotation(this) != BarService.ROTATION_DEFAULT
+            || !BarService.rotationApps(this).isEmpty();
+        row.add("다른 앱 위에 표시", overlayNeeded ? Boolean.valueOf(overlay) : good(overlay), overlay ? "허용" : "꺼짐");
+        String appList = "com.android.permission.GET_INSTALLED_APPS";
+        boolean listed;
+        try { getPackageManager().getPermissionInfo(appList, 0); listed = checkSelfPermission(appList) == PackageManager.PERMISSION_GRANTED; }
+        catch (PackageManager.NameNotFoundException absent) { listed = true; }
+        row.add("앱 목록 가져오기", good(listed), listed ? "허용" : "꺼짐");
+        boolean installs = getPackageManager().canRequestPackageInstalls();
+        row.add("출처를 알 수 없는 앱 설치", good(installs), installs ? "허용" : "꺼짐");
+        // ColorOS tells apps none of these three; each is inferred from what this app saw, else the user's confirmation,
+        // else ✗ 확인 불가 (user request). The warnings card uses the same signals.
+        int currentBoot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        if (autoStartMissed(currentBoot)) row.add("자동 실행", false, "꺼짐"); // this boot's start broadcast never came
+        else if (currentBoot >= 0 && BootRecovery.capturedBoot(this) == currentBoot) row.add("자동 실행", true, "켜짐");
+        else if (preferences.getBoolean(AUTOSTART_CONFIRMED, false)) row.add("자동 실행", true, "켜짐");
+        else row.add("자동 실행", false, "확인 불가");
+        long blocked = preferences.getLong(GeminiSession.RELATED_BLOCKED_AT, 0), started = preferences.getLong(GeminiSession.RELATED_OK_AT, 0);
+        long confirmed = preferences.getLong(RELATED_CONFIRMED_AT, 0);
+        if (blocked > confirmed) row.add("관련 실행", false, "Google 막힘"); // a later success proves nothing (see warnings)
+        else if (confirmed > 0) row.add("관련 실행", true, "켜짐");
+        else if (started > 0) row.add("관련 실행", true, "막힘 없음");
+        else row.add("관련 실행", false, "확인 불가");
+        if (cleanupKilled()) row.add("최근 앱 잠금", false, "잠겨 있지 않음"); // recents "모두 닫기" killed this app
+        else if (preferences.getLong(RECENT_LOCKED_AT, 0) != 0) row.add("최근 앱 잠금", true, "잠금");
+        else row.add("최근 앱 잠금", false, "확인 불가");
+
+        heading.accept("Google");
+        String google = ShizukuSetup.GOOGLE;
+        int googleState = enabledState(google);
+        row.add("Google 앱", googleState == 1, googleState == 1 ? "설치됨" : googleState == 0 ? "사용 중지됨" : "없음");
+        String assistant = secureString(VoiceRepair.ASSISTANT), voice = secureString(VoiceRepair.KEY);
+        row.add("기본 디지털 어시스턴트", assistant != null && assistant.startsWith(google + "/"),
+            assistant == null || assistant.isEmpty() ? "없음" : assistant.startsWith(google + "/") ? "Google" : assistant.split("/")[0]);
+        row.add("음성 서비스", voice != null && voice.startsWith(google + "/"),
+            voice == null || voice.isEmpty() ? "없음" : voice.startsWith(google + "/") ? "Google" : voice.split("/")[0]);
+
+        heading.accept("Breeno, 하단 바");
+        int breeno = enabledState("com.heytap.speechassist");
+        // ColorOS 기본 하단 바 needs Breeno installed but disabled (its failed start is the logged signal).
+        row.add("Breeno", nativeMode ? Boolean.valueOf(breeno == 0) : good(breeno == 0),
+            breeno == 1 ? "설치됨, 사용 중" : breeno == 0 ? "설치됨, 사용 중지됨" : "없음");
+        String type = globalString("oplus.speechassist.main.type");
+        row.add("음성 비서 종류", nativeMode ? Boolean.valueOf("2".equals(type)) : good("2".equals(type)),
+            type == null ? "없음" : "2".equals(type) ? "Google" : type);
+        String gesture = secureString(BarGesture.GESTURE_KEY), ocr = secureString(BarGesture.OCR_KEY), home = secureString(BarGesture.HOME_KEY);
+        // Touch area: both long-press keys off, so the hold reaches the area; ColorOS bar: the bar long press on. Only
+        // while the bottom trigger is on (review: with it off nothing needs them, so no ✗ and no red light).
+        boolean barOn = BarService.enabled(this);
+        row.add("하단 바 꾹 눌러 Breeno 열기", !barOn ? null : Boolean.valueOf(nativeMode ? "1".equals(gesture) : "0".equals(gesture)), onOff(gesture));
+        row.add("하단 바 꾹 눌러 화면 인식", !barOn || nativeMode ? null : Boolean.valueOf("0".equals(ocr)), onOff(ocr));
+        row.add("홈 버튼 꾹 눌러 Breeno 열기", null, onOff(home));
+
+        heading.accept("Shizuku");
+        boolean shizukuInstalled = ShizukuSetup.installed(this), live = ShizukuSetup.running(), allowed = ShizukuSetup.granted();
+        row.add("Shizuku", good(live && allowed), !shizukuInstalled ? "설치 안 됨" : !live ? "설치됨, 연결 끊김" : allowed ? "작동중, 권한 있음" : "작동중, 권한 없음");
+
+        return firstMissing[0];
+    }
+
+    /** Where each ✗ row of 권한 상태 확인 is fixed; ADB-only states go to the ADB setup guide. */
+    private Runnable dependencyFix(String label) {
+        switch (label) {
+            case "접근성": return this::openAccessibility;
+            case "보안 설정 쓰기": return this::adbHelp;
+            case "기기 로그": return BarService.logsPermitted(this) ? () -> { BarService.requestApproval(this); status.postDelayed(this::refresh, 500); } : this::adbHelp;
+            case "배터리 최적화 제외": return this::openAppInfo;
+            case "다른 앱 위에 표시": return this::openOverlayPermission;
+            case "자동 실행": return this::autoStartPrompt;
+            case "관련 실행": return this::relatedStartPrompt;
+            case "최근 앱 잠금": return this::recentLockPrompt;
+            case "Google 앱": return () -> openPlayStore(ShizukuSetup.GOOGLE); // plain market:// opened OPPO's store
+            case "기본 디지털 어시스턴트": case "음성 서비스":
+                return () -> {
+                    try { startActivity(freshSettings(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)); }
+                    catch (ActivityNotFoundException | SecurityException missing) {
+                        try { startActivity(freshSettings(Settings.ACTION_VOICE_INPUT_SETTINGS)); }
+                        catch (ActivityNotFoundException | SecurityException none) { Toast.makeText(this, "설정 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show(); }
+                    }
+                };
+            case "Breeno": case "음성 비서 종류": return this::adbHelp; // install-existing / disable-user / main.type: ADB only
+            case "하단 바 꾹 눌러 Breeno 열기": case "하단 바 꾹 눌러 화면 인식": return this::openBreenoGestureSetting;
+            default: return null;
+        }
+    }
+
+    /** ✓ yellow-green, ✗ red, □ black (the light text colour in dark mode, where black would not show). */
+    private void mark(android.text.SpannableStringBuilder list, Boolean ok) {
+        int start = list.length();
+        list.append(ok == null ? "□ " : ok ? "✓ " : "✗ ");
+        int color = ok == null ? (night ? 0xFFF2F2F2 : 0xFF000000) : ok ? 0xFF8BC34A : 0xFFEF4444;
+        list.setSpan(new android.text.style.ForegroundColorSpan(color), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /** ✓ when in a good state, else no mark (never ✗): for rows the current mode does not need. */
+    private static Boolean good(boolean ok) { return ok ? Boolean.TRUE : null; }
+
+    /** 1 enabled, 0 disabled, -1 not installed (both packages are in the manifest's queries). */
+    private int enabledState(String pkg) {
+        try {
+            if (!getPackageManager().getApplicationInfo(pkg, 0).enabled) return 0;
+            int state = getPackageManager().getApplicationEnabledSetting(pkg);
+            return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED || state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ? 0 : 1;
+        } catch (PackageManager.NameNotFoundException | IllegalArgumentException missing) { return -1; }
+    }
+
+    private String secureString(String key) {
+        try { return Settings.Secure.getString(getContentResolver(), key); } catch (RuntimeException unreadable) { return null; }
+    }
+
+    private String globalString(String key) {
+        try { return Settings.Global.getString(getContentResolver(), key); } catch (RuntimeException unreadable) { return null; }
+    }
+
+    private static String onOff(String value) { return value == null ? "기본값" : "1".equals(value) ? "켜짐" : "0".equals(value) ? "꺼짐" : value; }
+
+    private Button shizukuButton, permissionButton;
+
+    /**
+     * 권한 상태 확인's light: green when no row needs action, red otherwise (same rule as the list's ✗). The rows read
+     * a dozen-plus system states (binder calls), so on every refresh they are built on one worker, not the main thread
+     * (review), and a refresh while one is running is folded into it.
+     */
+    private final java.util.concurrent.ExecutorService statusReader = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean statusReading;
+
+    private void showPermissionStatus() {
+        if (permissionButton == null || statusReading || statusReader.isShutdown()) return;
+        statusReading = true;
+        statusReader.execute(() -> {
+            String missing;
+            try { missing = dependencyRows(new android.text.SpannableStringBuilder()); }
+            catch (RuntimeException unreadable) { missing = null; }
+            String result = missing;
+            runOnUiThread(() -> { statusReading = false; if (!isDestroyed()) showPermissionStatus(result); });
+        });
+    }
+
+    private void showPermissionStatus(String missing) {
+        if (permissionButton == null) return;
+        android.text.SpannableStringBuilder label = new android.text.SpannableStringBuilder("권한 상태 확인   ");
+        int dot = label.length();
+        label.append("●");
+        label.setSpan(new android.text.style.ForegroundColorSpan(missing == null ? 0xFF22C55E : 0xFFEF4444), dot, dot + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        permissionButton.setText(label);
+    }
+    /** Live updates of the Shizuku light while this screen exists (Shizuku started or stopped meanwhile). */
+    private final rikka.shizuku.Shizuku.OnBinderReceivedListener shizukuUp = this::showShizukuStatus;
+    private final rikka.shizuku.Shizuku.OnBinderDeadListener shizukuDown = this::showShizukuStatus;
+    private boolean shizukuWatching;
+
+    /** Green only when Shizuku is running and this app has permission to use it. */
+    private void showShizukuStatus() {
+        if (shizukuButton == null) return;
+        if (!shizukuWatching) {
+            shizukuWatching = true;
+            try {
+                android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+                rikka.shizuku.Shizuku.addBinderReceivedListener(shizukuUp, main);
+                rikka.shizuku.Shizuku.addBinderDeadListener(shizukuDown, main);
+            } catch (RuntimeException | LinkageError unavailable) { }
+        }
+        boolean live = ShizukuSetup.granted();
+        android.text.SpannableStringBuilder label = new android.text.SpannableStringBuilder("Shizuku 연동   ");
+        int dot = label.length();
+        label.append("●");
+        label.setSpan(new android.text.style.ForegroundColorSpan(live ? 0xFF22C55E : 0xFFEF4444), dot, dot + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        shizukuButton.setText(label);
+    }
+
     private void refresh() {
+        showShizukuStatus();
+        showPermissionStatus();
         boolean nativeMode = BarService.nativeMode(this);
         syncing = true;
-        try { modeGroup.check(nativeMode ? colorId : touchId); } finally { syncing = false; }
-        areaSwitch.setEnabled(!nativeMode && previewBeforeFold == null); // locked on while the touch-area fold is open
+        try {
+            runSwitch.setChecked(BarService.enabled(this));
+            modeGroup.check(nativeMode ? colorId : touchId);
+        } finally { syncing = false; }
+        touchAreaBlock.setVisibility(nativeMode ? android.view.View.GONE : android.view.View.VISIBLE); // 하단 영역 인식 only
+        areaSwitch.setEnabled(!nativeMode);
         for (Slider slider : areaSliders) slider.setEnabled(!nativeMode);
         showFacing(!nativeMode);
         holdSlider.setEnabled(!nativeMode);
-        lockedSwitch.setEnabled(BarService.power(this)); // Sub-option of the power switch; the policy also requires power on.
         int log = BarService.logState();
         String visibility = null, taskbar = null; // null: unreadable (e.g. SecurityException), never assumed shown or taskbar on
         try { visibility = Settings.Secure.getString(getContentResolver(), GESTURE_BAR); } catch (RuntimeException unreadable) { }
@@ -2604,56 +3733,52 @@ public final class SetupActivity extends Activity {
             BootRecovery.permitted(this), LogSession.breenoDisabled(this), BarService.logsPermitted(this), log == LogSession.ACTIVE,
             log == LogSession.CONNECTING, BarService.ready(this), MainActivity.cts(preferences.getString(MainActivity.TARGET_COMPONENT, "")),
             BarService.googleVoice(this), gesture);
-        String startLabel = state.startsWith(StatusPolicy.BAR_IN_USE + " · ") ? StatusPolicy.BAR_IN_USE : "사용 시작";
-        if (!startLabel.contentEquals(startButton.getText())) startButton.setText(startLabel);
         long now = System.currentTimeMillis();
-        boolean[] shown = shownPathways();
-        logStatus.setText(row("기기 로그", logState()));
-        status.setText(row("하단 실행", state));
-        powerStatus.setText(row("전원 버튼", powerState()));
-        doubleStatus.setText(row("전원 버튼 두 번 누르기", doubleState()));
-        showRows(new TextView[]{logStatus, status, powerStatus, doubleStatus, recentStatus},
-            new boolean[]{BarService.logsWanted(this), shown[0], shown[1], shown[2], true});
+        boolean[] active = activePathways();
+        logStatus.setText(row("기기 로그", BarService.logsWanted(this) ? logState() : "사용 안 함",
+            !BarService.logsWanted(this) ? "미작동중" : log == LogSession.ACTIVE ? "감지 중" : "기기 로그 감지 안 됨"));
+        status.setText(row("하단 실행", BarService.enabled(this) ? state : "사용 안 함",
+            BarService.enabled(this) ? "작동 중" : "미작동중"));
+        powerStatus.setText(row("전원 버튼 길게 누르기", BarService.power(this) ? powerState() : "사용 안 함",
+            !BarService.power(this) ? "미작동중" : log == LogSession.ACTIVE ? "감지 중" : "기기 로그 감지 안 됨"));
+        doubleStatus.setText(row("전원 버튼 두 번 누르기", BarService.bridgeDouble(this) || PowerButton.applied(this)
+            ? doubleState() : "사용 안 함", BarService.bridgeDouble(this) ? "작동 중" : "미작동중"));
         SpannableStringBuilder recent = new SpannableStringBuilder();
         span(recent, "최근 기록 · 눌러서 자세히", new AbsoluteSizeSpan(13, true), new ForegroundColorSpan(secondary));
-        if (shown[0]) recent.append("\n하단  ").append(StatusPolicy.summary(preferences.getString(BarService.LAST_BAR, null), now));
-        if (shown[1]) recent.append("\n전원  ").append(StatusPolicy.summary(preferences.getString(BarService.LAST_POWER, null), now));
-        if (shown[2]) recent.append("\n두 번  ").append(StatusPolicy.summary(preferences.getString(BarService.LAST_DOUBLE, null), now));
+        recent.append("\n하단  ").append(active[0] ? StatusPolicy.summary(preferences.getString(BarService.LAST_BAR, null), now) : "-");
+        recent.append("\n전원  ").append(active[1] ? StatusPolicy.summary(preferences.getString(BarService.LAST_POWER, null), now) : "-");
+        recent.append("\n두 번  ").append(active[2] ? StatusPolicy.summary(preferences.getString(BarService.LAST_DOUBLE, null), now) : "-");
         recentStatus.setText(recent);
-        targetLabel.setText(preferences.getString(MainActivity.TARGET_LABEL, "서클 투 서치 (기본 · 빠른 실행)"));
-        doubleLabel.setText("두 번 누르면: " + preferences.getString(BarService.POWER_DOUBLE_LABEL,
-            BarService.doubleTarget(this) ? "서클 투 서치 (빠른 실행)" : NOTHING));
+        String bottomTarget = BarService.target(this, MainActivity.TARGET_COMPONENT);
+        targetLabel.setText(GoogleAction.gemini(bottomTarget) ? GoogleAction.label(bottomTarget)
+            : preferences.getString(MainActivity.TARGET_LABEL, "서클 투 서치 (기본 · 빠른 실행)"));
+        String powerTarget = BarService.target(this, BarService.POWER_TARGET);
+        powerTargetLabel.setText("길게 누르면: " + (GoogleAction.gemini(powerTarget) ? GoogleAction.label(powerTarget)
+            : preferences.getString(BarService.POWER_TARGET_LABEL, "Gemini Assistant (기본)")));
+        boolean bridgeApk = PowerDoubleActivity.bridgeInstalled(this);
+        bridgeApkState.setText("OpdCTS Bridge APK: " + (bridgeApk ? "설치됨" : "미설치"));
+        bridgeApkAction.setText(bridgeApk ? "삭제" : "설치");
+        String bridgeTarget = BarService.target(this, BarService.BRIDGE_TARGET);
+        bridgeTargetLabel.setText("두 번 누르면: " + (GoogleAction.gemini(bridgeTarget) ? GoogleAction.label(bridgeTarget)
+            : preferences.getString(BarService.BRIDGE_TARGET_LABEL, "Google 검색 (기본)")));
+        syncing = true;
+        try { bridgeSwitch.setChecked(BarService.bridgeDouble(this)); } finally { syncing = false; }
         refreshWarnings();
     }
 
-    /**
-     * Bottom, power long press, power double press: whether each is turned on. With everything off the bottom row
-     * still shows (as off), so the status card is never empty.
-     */
-    private boolean[] shownPathways() {
-        boolean power = BarService.power(this), twice = BarService.doublePress(this);
-        return new boolean[]{BarService.enabled(this) || !(power || twice), power, twice};
-    }
-
-    /** Shows the given rows of the status card; a divider shows only between two visible rows. */
-    private void showRows(TextView[] rows, boolean[] visible) {
-        boolean above = false;
-        for (int i = 0; i < rows.length; i++) {
-            rows[i].setVisibility(visible[i] ? android.view.View.VISIBLE : android.view.View.GONE);
-            int index = statusCard.indexOfChild(rows[i]);
-            if (index > 0) statusCard.getChildAt(index - 1).setVisibility(above && visible[i] ? android.view.View.VISIBLE : android.view.View.GONE);
-            above |= visible[i];
-        }
+    /** The three history slots always remain visible; disabled pathways show a dash instead of saved records. */
+    private boolean[] activePathways() {
+        return new boolean[]{BarService.enabled(this), BarService.power(this), BarService.bridgeDouble(this)};
     }
 
     /** Read-only: the newest attempt per pathway as recorded locally; never claims a window appeared. */
     private void showAttempts() {
         long now = System.currentTimeMillis();
-        boolean[] shown = shownPathways();
+        boolean[] active = activePathways();
         StringBuilder records = new StringBuilder();
-        if (shown[0]) records.append("[하단 · 연결 앱]\n").append(StatusPolicy.detail(preferences.getString(BarService.LAST_BAR, null), now)).append("\n\n");
-        if (shown[1]) records.append("[전원 버튼 · Gemini Assistant]\n").append(StatusPolicy.detail(preferences.getString(BarService.LAST_POWER, null), now)).append("\n\n");
-        if (shown[2]) records.append("[전원 버튼 두 번 누르기]\n").append(StatusPolicy.detail(preferences.getString(BarService.LAST_DOUBLE, null), now)).append("\n\n");
+        records.append("[하단 · 연결 앱]\n").append(active[0] ? StatusPolicy.detail(preferences.getString(BarService.LAST_BAR, null), now) : "-").append("\n\n");
+        records.append("[전원 버튼 · Gemini Assistant]\n").append(active[1] ? StatusPolicy.detail(preferences.getString(BarService.LAST_POWER, null), now) : "-").append("\n\n");
+        records.append("[전원 버튼 두 번 누르기]\n").append(active[2] ? StatusPolicy.detail(preferences.getString(BarService.LAST_DOUBLE, null), now) : "-").append("\n\n");
         records.append("[진단]\n").append(diagnosis()).append("\n\n");
         showPhrased(new AlertDialog.Builder(this).setTitle("최근 실행 기록")
             .setMessage(records
@@ -2675,7 +3800,11 @@ public final class SetupActivity extends Activity {
                 exit = time.format(new java.util.Date(info.getTimestamp())) + " · " + StatusPolicy.exitLabel(info.getReason(), info.getDescription());
         } catch (RuntimeException unavailable) { exit = "확인 불가"; }
         long lost = preferences.getLong(BarService.LOG_LOST_AT, 0);
-        return "마지막 종료: " + exit + "\n기기 로그 끊김: " + (lost == 0 ? "기록 없음" : time.format(new java.util.Date(lost)));
+        long killed = preferences.getLong(BarService.GOOGLE_KILL_AT, 0), warmed = preferences.getLong(BarService.GOOGLE_WARM_AT, 0);
+        String google = killed == 0 ? "기록 없음" : time.format(new java.util.Date(killed))
+            + (warmed < killed ? " · 처리 기록 없음" : " → " + time.format(new java.util.Date(warmed)) + " " + preferences.getString(BarService.GOOGLE_WARM, ""));
+        return "마지막 종료: " + exit + "\n기기 로그 끊김: " + (lost == 0 ? "기록 없음" : time.format(new java.util.Date(lost)))
+            + "\nGoogle 종료 감지: " + google;
     }
 
     /** Structural state only: a session counts as connected after a system-UID entry, never on own-UID output. */
@@ -2702,7 +3831,7 @@ public final class SetupActivity extends Activity {
     /** Event-driven refresh when returning from Gemini, CTS or a dialog over this screen; no polling. */
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) refresh();
+        if (hasFocus) { refresh(); checkBridgeInstallResult(); }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -2726,14 +3855,17 @@ public final class SetupActivity extends Activity {
 
     @Override public void onResume() {
         super.onResume();
+        checkBridgeInstallResult();
+        if (shizukuRefresh != null) shizukuRefresh.run(); // back from Shizuku or Settings with the guide open
+        syncBridgeFlag();
         islandDemo(); // the reopened floating window of a camera-island demo
         syncing = true;
         try {
             bootSwitch.setChecked(BootRecovery.active(this));
             powerSwitch.setChecked(BarService.power(this));
-            lockedSwitch.setChecked(BarService.lockedAssist(this));
-            doubleSwitch.setChecked(BarService.doublePress(this));
             overlaySwitch.setChecked(BarService.overlayMode(this));
+            if (installerAdsSwitch != null && installerAdsSwitch.isEnabled()) // changed from a computer meanwhile
+                installerAdsSwitch.setChecked(Tweaks.packageFrozen(this, Tweaks.INSTALLER_PAGE));
         } finally { syncing = false; }
         syncAlertSwitches();
         // Overlay mode: nothing restarts the service after a kill; opening this screen does.
@@ -2745,19 +3877,164 @@ public final class SetupActivity extends Activity {
         status.postDelayed(this::refresh, 300);
         BarService.showPreview(areaSwitch.isChecked());
         if (waitingAutoStart) status.post(this::askAutoStartConfirmed);
+        else if (waitingRelatedStart) status.post(this::askRelatedStartConfirmed);
         if (recentBeforeLock != null) status.post(this::askRecentLocked);
         if (waitingAccessibility && BarService.granted(this)) { waitingAccessibility = false; begin(); }
     }
 
     @Override protected void onPostResume() {
         super.onPostResume();
-        requestFirstAlerts();
+        status.removeCallbacks(firstPrompts);
+        status.postDelayed(firstPrompts, FIRST_PROMPT_DELAY);
+    }
+
+    /**
+     * Device (2026-11-29): the unlock-time device-log prompt came up right after the background prompt and closed it.
+     * So the first-run prompts wait a moment and run only while this screen still has focus (no other prompt on top);
+     * the next resume tries again.
+     */
+    private static final long FIRST_PROMPT_DELAY = 1000;
+    private final Runnable firstPrompts = () -> {
+        if (isFinishing() || !hasWindowFocus() || BarService.approvalShowing()) return;
+        if (!requestFirstSetup() && !requestFirstBackground()) requestFirstAlerts();
+    };
+
+    private static final String GITHUB = "https://github.com/JngVedere/OPD2515_CST";
+    /** The setup chooser was shown since this screen last came to the front (reset in onStop). */
+    private boolean setupShown;
+
+    /**
+     * Until the ADB grants exist (WRITE_SECURE_SETTINGS missing), the choice of setup method every time this screen comes
+     * back to the front (user request: it must not vanish after closing and reopening the app). Not over another of
+     * this screen's dialogs (firstPrompts needs the window focus).
+     */
+    private boolean requestFirstSetup() {
+        if (setupShown || BootRecovery.permitted(this)) return false;
+        setupShown = true;
+        setupMethods();
+        return true;
+    }
+
+    /** Shizuku / PC (adb) / 수동: three rounded tiles in one row; each opens its own instructions. */
+    private void setupMethods() {
+        // A plain Dialog holding only this panel (no AlertDialog title/button areas with their own spacing), so the gap
+        // around the tiles is the same 24dp on the left, right and bottom (user request).
+        android.content.Context ui = this;
+        LinearLayout panel = new LinearLayout(ui);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(24), dp(24), dp(24));
+        TextView heading = phrase(new TextView(ui));
+        heading.setText("설치 방법 선택"); heading.setTextSize(22);
+        heading.setTextColor(night ? 0xFFF2F2F2 : 0xFF1C1C1E);
+        heading.setPadding(0, 0, 0, dp(12));
+        panel.addView(heading);
+        block(panel, "최초 설정이 있어야 앱을 사용할 수 있습니다.", false);
+        LinearLayout row = new LinearLayout(ui);
+        panel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // No 나중에, and a touch outside keeps it open (user request); Back still closes it.
+        android.app.Dialog dialog = new android.app.Dialog(ui);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dialog.setContentView(panel);
+        dialog.setCanceledOnTouchOutside(false);
+        chooserOpen = true;
+        dialog.setOnDismissListener(d -> chooserOpen = false);
+        String[] labels = {"Shizuku", "PC (adb)", "수동"};
+        // Shizuku shows its own app icon once installed; before that (and for the others) a drawn outline icon.
+        android.graphics.drawable.Drawable shizukuIcon = null;
+        try { shizukuIcon = getPackageManager().getApplicationIcon(ShizukuSetup.PACKAGE); }
+        catch (PackageManager.NameNotFoundException notInstalled) { }
+        String[] icons = {"ic_setup_shizuku", "ic_setup_pc", "ic_setup_docs"};
+        Runnable[] actions = {
+            () -> shizukuGuide(true),
+            () -> setupLink("PC (adb) 설정", "ADB 원클릭 설정", GITHUB + "#" + Uri.encode("6-adb-원클릭-설정")),
+            () -> setupLink("수동 설정", "수동 설정 가이드", GITHUB + "/blob/main/HOW%20TO%20SETUP(MANUAL).md")};
+        for (int i = 0; i < labels.length; i++) {
+            TextView tile = phrase(new TextView(ui));
+            tile.setText(labels[i]); tile.setTextSize(16); tile.setTextColor(accent);
+            tile.setTypeface(null, android.graphics.Typeface.BOLD);
+            tile.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.Drawable icon = i == 0 && shizukuIcon != null ? shizukuIcon
+                : getDrawable(getResources().getIdentifier(icons[i], "drawable", getPackageName()));
+            if (icon != null) {
+                if (i != 0 || shizukuIcon == null) { icon = icon.mutate(); icon.setTint(accent); }
+                icon.setBounds(0, 0, dp(36), dp(36));
+                tile.setCompoundDrawables(null, icon, null, null);
+                tile.setCompoundDrawablePadding(dp(8));
+            }
+            android.graphics.drawable.GradientDrawable fill = new android.graphics.drawable.GradientDrawable();
+            fill.setCornerRadius(SETUP_RADIUS * getResources().getDisplayMetrics().density);
+            fill.setColor((accent & 0x00FFFFFF) | 0x26000000); // accent at 15%
+            tile.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((accent & 0x00FFFFFF) | 0x40000000), fill, null));
+            Runnable action = actions[i];
+            tile.setOnClickListener(v -> { dialog.dismiss(); action.run(); });
+            tile.setPadding(dp(4), dp(18), dp(4), dp(14));
+            // Each tile in a frame, so Shizuku can carry the 추천 badge in its top-right corner (user request).
+            android.widget.FrameLayout frame = new android.widget.FrameLayout(ui);
+            frame.addView(tile, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (i == 0) {
+                TextView badge = phrase(new TextView(ui));
+                badge.setText("추천"); badge.setTextSize(11); badge.setTextColor(0xFFFFFFFF);
+                badge.setTypeface(null, android.graphics.Typeface.BOLD);
+                badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+                android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+                pill.setCornerRadius(dp(10)); pill.setColor(accent);
+                badge.setBackground(pill);
+                android.widget.FrameLayout.LayoutParams corner = new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP | android.view.Gravity.END);
+                corner.topMargin = dp(6); corner.rightMargin = dp(6);
+                frame.addView(badge, corner);
+            }
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            params.leftMargin = i == 0 ? 0 : dp(6); params.rightMargin = i == labels.length - 1 ? 0 : dp(6);
+            row.addView(frame, params);
+        }
+        dialog.show();
+        // The dialog's own panel: same corner radius as the tiles (user request), and a little narrower.
+        android.view.Window window = dialog.getWindow();
+        if (window != null) {
+            android.graphics.drawable.GradientDrawable outer = new android.graphics.drawable.GradientDrawable();
+            outer.setCornerRadius(SETUP_RADIUS * getResources().getDisplayMetrics().density);
+            outer.setColor(cardColor); // the app's card white (dark gray at night)
+            window.setBackgroundDrawable(outer);
+            int width = getResources().getDisplayMetrics().widthPixels;
+            window.setLayout(Math.min(dp(440), width - dp(48)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    /** Corner radius (dp) shared by the 설치 방법 선택 panel and its tiles. */
+    private static final int SETUP_RADIUS = 24;
+
+    /** PC (adb) and 수동: the GitHub page with the steps, to be followed as written there. */
+    private void setupLink(String title, String page, String url) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(8), dp(24), 0);
+        block(panel, "아래 링크의 '" + page + "' 방법대로 설정을 진행해주세요.", false);
+        TextView link = phrase(new TextView(this));
+        link.setText(url); link.setTextSize(14); link.setTextColor(accent);
+        link.setPaintFlags(link.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        link.setOnClickListener(v -> openLink(url));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(12);
+        panel.addView(link, params);
+        // Like the Shizuku guide: only its buttons close it, not a touch outside or Back (user request).
+        new AlertDialog.Builder(this).setTitle(title).setView(panel).setCancelable(false)
+            .setPositiveButton("링크 열기", (d, w) -> openLink(url))
+            .setNeutralButton("다른 방법", (d, w) -> setupMethods())
+            .setNegativeButton("닫기", null).show();
+    }
+
+    private void openLink(String url) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (ActivityNotFoundException noBrowser) { Toast.makeText(this, "링크를 열 수 없습니다.", Toast.LENGTH_SHORT).show(); }
     }
 
     /** The saved alert choices are available again when their system permissions are enabled. */
     private void syncAlertSwitches() {
         boolean notify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         setSynced(logAlert, notify && Alerts.wanted(this, Alerts.LOG));
+        setSynced(accessibilityAlert, notify && Alerts.wanted(this, Alerts.ACCESSIBILITY));
         setSynced(updateAlert, notify && Alerts.wanted(this, Alerts.UPDATE));
         setSynced(islandAlert, notify && Alerts.wanted(this, Alerts.ISLAND) && Alerts.islandAllowed(this));
     }
@@ -2773,12 +4050,15 @@ public final class SetupActivity extends Activity {
     }
 
     @Override public void onStop() {
+        setupShown = false; // back to the front later: the setup chooser may come again (requestFirstSetup)
         getContentResolver().unregisterContentObserver(gestureBar);
         unregisterReceiver(serviceState);
         super.onStop();
     }
 
     @Override public void onPause() {
+        status.removeCallbacks(bridgeInstallResult);
+        pausedSinceGrantRequest = true; // Shizuku's permission prompt (an activity) came up
         BarService.showPreview(false);
         super.onPause();
     }

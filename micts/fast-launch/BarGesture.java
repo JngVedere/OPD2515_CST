@@ -25,12 +25,27 @@ final class BarGesture {
         catch (SecurityException unreadable) { return false; }
     }
 
+    /**
+     * Gesture-bar long press for screen recognition (Settings: NavBarSettingsValueUtil.getNavbarHandlerOcrEnable).
+     * Device (OPD2515 launcher, quickstep inputconsumers.a.a): the launcher takes a bar long press for itself (input
+     * consumer TYPE_CUI) when (oplus.speechassist.main.type == 2 and GESTURE_KEY == 1) OR this key == 1. With it on, the
+     * touch area saw a held press only on release although GESTURE_KEY was 0. Same journal and restore rules, own keys.
+     */
+    static final String OCR_KEY = "oplus_home_handle_wake_up_ocr_enable";
+    static final String OCR_ORIGINAL = "ocr_original", OCR_APPLIED = "ocr_applied";
+
+    /** Touch area: both bar long-press takeovers off (Breeno, screen recognition), so the area receives the hold. */
     static void disableBreenoGesture(Context context) {
+        apply(context, OCR_KEY, OCR_ORIGINAL, OCR_APPLIED, 0); // best effort: absent on other devices
         apply(context, GESTURE_KEY, ORIGINAL, APPLIED, 0);
     }
 
-    /** Native mode: the gesture-bar key decides the result; the home key is best effort (absent on other devices). */
+    /**
+     * Native mode: the gesture-bar key decides the result; the home key is best effort (absent on other devices). The
+     * screen-recognition switch goes back to the user's own value (the native mode never needed it off).
+     */
     static boolean enableBreenoGesture(Context context) {
+        restore(context, OCR_KEY, OCR_ORIGINAL, OCR_APPLIED);
         apply(context, HOME_KEY, HOME_ORIGINAL, HOME_APPLIED, 1);
         return apply(context, GESTURE_KEY, ORIGINAL, APPLIED, 1);
     }
@@ -54,7 +69,8 @@ final class BarGesture {
 
     static boolean restore(Context context) {
         boolean home = restore(context, HOME_KEY, HOME_ORIGINAL, HOME_APPLIED);
-        return restore(context, GESTURE_KEY, ORIGINAL, APPLIED) && home;
+        boolean ocr = restore(context, OCR_KEY, OCR_ORIGINAL, OCR_APPLIED);
+        return restore(context, GESTURE_KEY, ORIGINAL, APPLIED) && home && ocr;
     }
 
     private static boolean restore(Context context, String key, String originalKey, String appliedKey) {

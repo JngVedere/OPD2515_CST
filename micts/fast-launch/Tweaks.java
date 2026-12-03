@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -14,7 +15,7 @@ import android.provider.Settings;
 import android.util.Log;
 
 /**
- * Optional system tweaks under 설정 → 고급 (user request; the same switches the 欢太工具箱 app offers, written here with this
+ * Optional system tweaks under 도구 → 편의 기능 / 시스템 설정 (user request; the same switches the 欢太工具箱 app offers, written here with this
  * app's own WRITE_SECURE_SETTINGS instead of a shell). Every key written is listed in this class and pinned by the
  * security test. Switches are changed through user input or a settings reset, and saved choices can be reapplied at boot.
  * Not possible without a shell (no permission an app can hold): freezing the OPPO installer page (com.oplus.appdetail),
@@ -307,7 +308,17 @@ final class Tweaks {
         } catch (IllegalArgumentException missing) { return false; }
     }
 
+    /** On the device but removed for this user (e.g. by a debloater: pm uninstall --user 0); it stays restorable. */
+    static boolean packageUninstalled(Context context, String packageName) {
+        try {
+            ApplicationInfo info = context.getPackageManager().getApplicationInfo(packageName, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+            return (info.flags & ApplicationInfo.FLAG_INSTALLED) == 0;
+        } catch (PackageManager.NameNotFoundException missing) { return false; }
+    }
+
+    /** Disabled, or removed for this user (device: com.oplus.appdetail installed=false read as "shown" before). */
     static boolean packageFrozen(Context context, String packageName) {
+        if (packageUninstalled(context, packageName)) return true;
         try {
             int state = context.getPackageManager().getApplicationEnabledSetting(packageName);
             return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED

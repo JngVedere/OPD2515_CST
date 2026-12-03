@@ -155,6 +155,59 @@ final class LogTrigger {
         return apps.contains(line.group(2)) ? SELECTED_APP : OTHER_APP;
     }
 
+    /**
+     * 화면 회전 강제 적용 (per app): the package of the same resumed-app entry, or null for any other entry. Same trust
+     * checks as foreground(..., Set). LogSession keeps it to itself; only the mode for it (mode()) reaches the service.
+     */
+    static String resumedApp(byte[] p, int n, int user) {
+        if (!valid(p, n) || i32(p, 24) != SYSTEM_UID || i32(p, 20) != SYSTEM_LOG) return null;
+        int hdr = u16(p, 2), end = hdr + u16(p, 0), tag = hdr + 1, tagEnd = zero(p, tag, end);
+        if (tagEnd >= end || !same(p, tag, tagEnd, TASK_TAG)) return null;
+        int message = tagEnd + 1, messageEnd = zero(p, message, end);
+        if (messageEnd - message > 1024 || !starts(p, message, messageEnd, RESUMED_PREFIX)) return null;
+        return resumedApp(new String(p, message, messageEnd - message, StandardCharsets.US_ASCII), user);
+    }
+
+    static String resumedApp(String message, int user) {
+        Matcher line = RESUMED.matcher(message);
+        try { if (!line.lookingAt() || Integer.parseInt(line.group(1)) != user) return null; }
+        catch (NumberFormatException invalid) { return null; }
+        return line.group(2);
+    }
+
+    /**
+     * 화면 회전 강제 적용, end of full screen (user request: no fixed delay for a real exit). Observed OPD2515 (system_server,
+     * system buffer): "BarWindow--setVisible: id=1, oldState=2, state=0, mFocuseWindow= Window{<id> u<user> <pkg>/<class>}
+     * call: ..." when the status bar (id 1) comes back. Focused: the app itself on a real exit (its button or Back), the
+     * home screen on a taskbar swipe, a "PopupWindow:…" (no package) on menus and ads. Returns the focused package when the
+     * status bar was hidden and is shown now, else null; LogSession keeps it to itself.
+     */
+    private static final byte[] WM_TAG = ascii("WindowManager"), STATUS_BAR_PREFIX = ascii("BarWindow--setVisible: id=1, ");
+    private static final Pattern STATUS_BAR_SHOWN = Pattern.compile(
+        "BarWindow--setVisible: id=1, oldState=([1-9]\\d?), state=0, mFocuseWindow= Window\\{[0-9a-f]{1,16} u(\\d{1,6}) ([A-Za-z0-9_.]{1,255})/");
+
+    static String statusBarShownFor(byte[] p, int n, int user) {
+        if (!valid(p, n) || i32(p, 24) != SYSTEM_UID || i32(p, 20) != SYSTEM_LOG) return null;
+        int hdr = u16(p, 2), end = hdr + u16(p, 0), tag = hdr + 1, tagEnd = zero(p, tag, end);
+        if (tagEnd >= end || !same(p, tag, tagEnd, WM_TAG)) return null;
+        int message = tagEnd + 1, messageEnd = zero(p, message, end);
+        if (messageEnd - message > 1024 || !starts(p, message, messageEnd, STATUS_BAR_PREFIX)) return null;
+        return statusBarShownFor(new String(p, message, messageEnd - message, StandardCharsets.US_ASCII), user);
+    }
+
+    static String statusBarShownFor(String message, int user) {
+        Matcher line = STATUS_BAR_SHOWN.matcher(message);
+        try { if (!line.lookingAt() || Integer.parseInt(line.group(2)) != user) return null; }
+        catch (NumberFormatException invalid) { return null; }
+        return line.group(3);
+    }
+
+    /** The rotation mode set for app, 0 (none) for any app without one. */
+    static int mode(java.util.Map<String, Integer> modes, String app) {
+        Integer mode = modes.get(app);
+        return mode == null ? 0 : mode;
+    }
+
     private static int zero(byte[] p, int from, int end) {
         for (int i = from; i < end; i++) if (p[i] == 0) return i;
         return end;

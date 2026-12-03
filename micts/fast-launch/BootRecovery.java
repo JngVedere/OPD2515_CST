@@ -76,7 +76,13 @@ final class BootRecovery {
 
     static void setActive(Context context, boolean active) {
         bar(context).edit().putBoolean(OPTION, active).remove(TEMP_OPTION).apply();
-        if (!active) stop(context);
+        serviceChanged(); // Turning recovery off must leave independent connection alerts working.
+    }
+
+    private static boolean watchWanted(Context context) {
+        return !BarService.overlayMode(context) && (BarService.enabled(context) || BarService.logsWanted(context))
+            && bar(context).getBoolean(APPROVED, false)
+            && (wanted(context) || Alerts.wanted(context, Alerts.ACCESSIBILITY));
     }
 
     /**
@@ -139,8 +145,7 @@ final class BootRecovery {
             Log.w(TAG, "Unable to record boot check");
             return;
         }
-        if (!wanted(app) || !BarService.enabled(app) || BarService.overlayMode(app)
-                || !bar(app).getBoolean(APPROVED, false)) {
+        if (!watchWanted(app)) {
             Log.i(TAG, "Accessibility watch skipped: wanted=" + wanted(app) + " enabled=" + BarService.enabled(app)
                 + " overlay=" + BarService.overlayMode(app) + " previouslyBound=" + bar(app).getBoolean(APPROVED, false));
             return;
@@ -210,6 +215,11 @@ final class BootRecovery {
                 return;
             }
             try {
+                if (!watchWanted(app)) {
+                    close("disabled");
+                    Alerts.accessibilityRestored(app);
+                    return;
+                }
                 boolean registered = BarService.accessibilityRegistered(app);
                 boolean enabled = Settings.Secure.getInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1;
                 boolean bound = BarService.accessibilityBound();

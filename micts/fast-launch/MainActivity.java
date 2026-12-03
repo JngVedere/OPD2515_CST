@@ -23,6 +23,14 @@ public final class MainActivity extends Activity {
     static final String ATTEMPT = "attempt";
     /** Internal extra from BarService: power double press, so its own target and record are used. */
     static final String DOUBLE = "double";
+    /** Internal extra from BarService: the target preference this launch reads (power long press, Power Bridge double press). */
+    static final String TARGET_PREF = "target_pref";
+
+    /** Only this app's own target preferences; anything else falls back to the bar or old double-press target. */
+    private static String targetPref(String requested, boolean twice) {
+        if (BarService.POWER_TARGET.equals(requested) || BarService.BRIDGE_TARGET.equals(requested)) return requested;
+        return twice ? BarService.POWER_DOUBLE_TARGET : TARGET_COMPONENT;
+    }
     /** Internal extra from BarService: the direct call was already refused, go straight to the fallback. */
     static final String DIRECT_TRIED = "direct_tried";
     static final String CTS_ACCEPTED = "서클 투 서치 요청 전달됨 · 화면 표시 미검증";
@@ -70,8 +78,30 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarContrastEnforced(false);
         boolean twice = !drawer && intent.getBooleanExtra(DOUBLE, false);
         if (twice) record = BarService.LAST_DOUBLE;
-        String selected = forceCts ? "" : getSharedPreferences("bar", MODE_PRIVATE).getString(twice ? BarService.POWER_DOUBLE_TARGET : TARGET_COMPONENT, "");
+        String pref = drawer ? TARGET_COMPONENT : targetPref(intent.getStringExtra(TARGET_PREF), twice);
+        if (BarService.POWER_TARGET.equals(pref)) record = BarService.LAST_POWER;
+        else if (BarService.BRIDGE_TARGET.equals(pref)) record = BarService.LAST_DOUBLE;
+        if (!forceCts && !BarService.pathwayEnabled(this, pref)) {
+            record(StatusPolicy.CANCELLED, "기능이 꺼져 실행 취소");
+            finish();
+            return;
+        }
+        String selected = forceCts ? "" : BarService.target(this, pref);
         if (!selected.isEmpty()) {
+            // A Google function picked in 앱 선택 (user request): Gemini Assistant as the tile does it, the rest as activities.
+            if (GoogleAction.is(selected)) {
+                String label = GoogleAction.label(selected);
+                if (GoogleAction.gemini(selected)) {
+                    BarService.tileAssistant(this, pref);
+                    record(StatusPolicy.HANDED_OFF, "Gemini 요청 전달 중 · Gemini Assistant 창 표시는 확인하지 않음");
+                } else if (GoogleAction.start(this, selected)) record(StatusPolicy.HANDED_OFF, label + " 실행 요청 전달됨 · 화면 표시 미검증");
+                else {
+                    record(StatusPolicy.FAILED, label + " 실행 요청이 거부됨 · Google 앱 설치와 사용 설정 확인");
+                    Toast.makeText(this, label + "을(를) 열지 못했습니다.\nGoogle 앱을 확인해주세요.", Toast.LENGTH_LONG).show();
+                }
+                finish();
+                return;
+            }
             ComponentName component = ComponentName.unflattenFromString(selected);
             if (component == null || getPackageName().equals(component.getPackageName())) {
                 record(StatusPolicy.FAILED, "연결 앱 설정이 올바르지 않음 · 설정에서 다시 선택 필요");

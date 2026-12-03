@@ -7,7 +7,7 @@ package dev.padhelper.fastcts;
  */
 final class TouchArea {
     /** WIDTH without the ColorOS taskbar; with the gesture bar and the taskbar both on, TASKBAR_WIDTH (portrait) or TASKBAR_WIDTH_LAND. */
-    static final int X = 0, BOTTOM = 0, WIDTH = 200, TASKBAR_WIDTH = 240, TASKBAR_WIDTH_LAND = 330, HEIGHT = 38;
+    static final int X = 0, BOTTOM = 0, WIDTH = 200, TASKBAR_WIDTH = 240, TASKBAR_WIDTH_LAND = 330, HEIGHT = 20; // user request: was 38
     static final int MIN_WIDTH = 60, MIN_HEIGHT = 20, MAX_HEIGHT = 160, MAX_BOTTOM = 400;
     /**
      * User decisions: default 195 ms (0.3.10; was 275), minimum 50 ms. The shorter it is, the likelier an ordinary tap

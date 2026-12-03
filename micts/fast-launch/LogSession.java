@@ -26,11 +26,41 @@ final class LogSession {
         void trigger(int kind);
         /** 일부 앱에서 하단 영역 인식 강제 사용: an app switch, selected = the resumed app is one of touchApps. */
         void foreground(boolean selected);
+        /** 화면 회전 강제 적용 per app: an app switch, mode = the value set for the resumed app (0 = none). */
+        default void rotation(int mode) { }
+        /** 화면 회전 강제 적용: the app that went full screen showed the status bar again itself (a real exit). */
+        default void fullScreenExit() { }
     }
+
+    /** Any forced rotation is set: app switches are followed and status bar lines are read (fullScreenExit). */
+    private volatile boolean rotationWatch;
+    /** The app in front when full screen began (BarService.markFullScreen), null when not in full screen. */
+    private volatile String fullScreenApp;
+
+    /** Main thread. */
+    void rotationWatch(boolean on) {
+        rotationWatch = on;
+        if (!on && rotationApps == null) lastApp = null;
+    }
+
+    /** Main thread: full screen began (status bar hidden) in the app now in front, or ended (false). */
+    void markFullScreen(boolean on) { fullScreenApp = on ? lastApp : null; }
 
     /** Packages for 일부 앱에서 하단 영역 인식 강제 사용; null while that option is off (no app switch is parsed). */
     private volatile java.util.Set<String> touchApps;
     void touchApps(java.util.Set<String> apps) { touchApps = apps == null || apps.isEmpty() ? null : apps; }
+    /** Per-app rotation modes (package → mode); null while none is set (no app switch is parsed for it). */
+    private volatile java.util.Map<String, Integer> rotationApps;
+    /** The app in front as of the last resumed entry, kept only while per-app rotation is set. */
+    private volatile String lastApp;
+
+    /** Main thread. A changed setting applies to the app already in front at once, not only at the next app switch. */
+    void rotationApps(java.util.Map<String, Integer> modes) {
+        rotationApps = modes == null || modes.isEmpty() ? null : modes;
+        if (rotationApps == null) { if (!rotationWatch) lastApp = null; return; }
+        String app = lastApp;
+        if (app != null && state() == ACTIVE) listener.rotation(LogTrigger.mode(rotationApps, app));
+    }
 
     private final Handler handler;
     private final Listener listener;
@@ -96,6 +126,22 @@ final class LogSession {
                 java.util.Set<String> apps = touchApps;
                 int app = trusted && apps != null ? LogTrigger.foreground(packet, count, user, apps) : -1;
                 if (app != -1) handler.post(() -> { if (current(session)) listener.foreground(app == LogTrigger.SELECTED_APP); });
+                java.util.Map<String, Integer> modes = rotationApps;
+                boolean watching = modes != null || rotationWatch;
+                String resumed = trusted && watching ? LogTrigger.resumedApp(packet, count, user) : null;
+                if (resumed != null) {
+                    lastApp = resumed;
+                    if (modes != null) {
+                        int rotation = LogTrigger.mode(modes, resumed);
+                        handler.post(() -> { if (current(session)) listener.rotation(rotation); });
+                    }
+                }
+                String full = fullScreenApp;
+                String shown = trusted && full != null ? LogTrigger.statusBarShownFor(packet, count, user) : null;
+                if (shown != null && shown.equals(full)) { // its own exit; the home screen (taskbar swipe) or a popup is not
+                    fullScreenApp = null;
+                    handler.post(() -> { if (current(session)) listener.fullScreenExit(); });
+                }
                 int candidate = LogTrigger.candidate(packet, count);
                 int kind = trusted ? LogTrigger.classify(packet, count, systemUiUid, launcherUid, user) : LogTrigger.NONE;
                 long now = System.currentTimeMillis();
@@ -185,6 +231,8 @@ final class LogSession {
         if (session != generation || socket == null) return false;
         LocalSocket old = socket;
         socket = null; state = OFF; ++generation;
+        lastApp = null; // unknown until the next session sees an app switch
+        fullScreenApp = null;
         try { old.shutdownInput(); } catch (IOException | RuntimeException ignored) { }
         try { old.close(); } catch (IOException ignored) { }
         return true;

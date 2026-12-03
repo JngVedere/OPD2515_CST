@@ -61,12 +61,23 @@ OpdCTS는 ColorOS에서 Google Circle to Search와 Gemini Assistant를 편리하
 | 루팅 | 필요 없음 |
 | ADB | 일부 실행 방식에서 필요 |
 
-### 필요한 앱
+### 필요한 앱 (의존성)
 
-- **[Google(필수)](https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox)** — Circle to Search 및 Gemini 실행
-- **[Google Speech Recognition & Synthesis(선택)](https://play.google.com/store/search?q=google+speech+services&c=apps)** — Gemini 음성으로 검색
+| 앱 | 패키지 | 필요 여부 | 용도 |
+| --- | --- | --- | --- |
+| **[Google](https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox)** | `com.google.android.googlequicksearchbox` | 필수 | Circle to Search 및 Gemini 실행 |
+| **[Google Speech Recognition & Synthesis](https://play.google.com/store/search?q=google+speech+services&c=apps)** | `com.google.android.tts` | 선택 | Gemini 음성으로 검색 |
+| **Breeno** (ColorOS 기본 앱) | `com.heytap.speechassist` | ColorOS 기본 하단 바 방식에서 필수 | 하단 바 길게 누르기 감지 |
+| **[Shizuku](https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api)** | `moe.shizuku.privileged.api` | 선택 | PC 없이 최초 설정 (Shizuku 연동) |
 
 Google 서비스가 없는 기기는 Google 서비스와 Play 스토어를 먼저 준비해 주세요.
+
+**Breeno는 삭제하지 말고 비활성화 상태로 두세요.** ColorOS 기본 하단 바 방식은 하단 바를 길게 눌렀을 때 시스템이 남기는 Breeno 실행 요청을 기기 로그로 감지합니다. Breeno가 비활성화되어 있으면 요청만 남고 Breeno는 열리지 않지만, Canta 같은 앱으로 삭제하면 요청 자체가 남지 않아 감지되지 않습니다. 이미 삭제했다면 아래 명령으로 시스템에 남아 있는 Breeno를 되살린 뒤 비활성화해 주세요. (하단 영역 인식 방식은 Breeno가 필요하지 않습니다.)
+
+```powershell
+adb shell cmd package install-existing com.heytap.speechassist
+adb shell pm disable-user --user 0 com.heytap.speechassist
+```
 
 0.3.6부터 MiCTS 설치는 필요하지 않습니다. 기존에 설치되어 있다면 직접 실행에 실패했을 때 예비 호출 방식으로 사용됩니다.
 
@@ -81,12 +92,16 @@ OpdCTS는 선택한 실행 방식과 활성화한 기능에 따라 다음 권한
 | 권한 | 사용 목적 |
 | --- | --- |
 | 접근성 서비스 | 하단 인식 영역 유지 및 연결 앱 실행 |
-| `READ_LOGS` | ColorOS 기본 하단 바 및 전원 버튼 길게 누르기 감지 |
+| `READ_LOGS` | ColorOS 기본 하단 바·전원 버튼 감지, 하단 영역 인식의 로그 감지(호환성 개선), 앱별 화면 회전·하단 영역 강제 사용을 위한 앱 전환 감지 |
 | `WRITE_SECURE_SETTINGS` | 접근성 자동 복구, 제스처 전환 및 시스템 편의 기능 |
 | `INTERNET` | 새 버전 확인 및 APK 다운로드 |
 | `REQUEST_INSTALL_PACKAGES` | 앱 내 업데이트 설치 요청 |
 | `POST_NOTIFICATIONS` | 기기 로그 연결 및 업데이트 상태 알림 |
 | `POST_PROMOTED_NOTIFICATIONS` | 카메라 섬 등 라이브 알림 지원 |
+| `SYSTEM_ALERT_WINDOW` | 전체화면 화면 회전 설정의 전체 화면 감지, 접근성 없이 실행 (실험적, 기본 꺼짐) |
+| `QUERY_ALL_PACKAGES`, ColorOS `GET_INSTALLED_APPS` | 앱 선택 화면에 설치된 앱(시스템 앱 포함) 표시 |
+| Shizuku (`moe.shizuku.manager.permission.API_V23`) | PC 없이 기기에서 최초 설정 실행 (Shizuku 연동) |
+| ColorOS `oplus.permission.settings.LAUNCH_FOR_EXPORT` | 접근성 경고 안내에서 개선 서비스 설정 열기 (설치 시 자동 부여) |
 | 배터리 최적화 제외 | 백그라운드 동작 중 서비스 중단 최소화 |
 | 백그라운드 실행 허용 | 화면 전환 및 장시간 사용 중 서비스 유지 |
 
@@ -193,7 +208,7 @@ curl -fsSL https://raw.githubusercontent.com/JngVedere/OPD2515_CST/main/scripts/
 위 절차를 모두 완료하면 설정이 끝납니다.
 
 - 최근 앱을 잠근 뒤 OpdCTS의 **최근 앱에 표시**를 끄면 설정 화면을 최근 앱 목록에서 숨길 수 있습니다.
-- 필요한 경우 설정 → 앱 → 관련 실행에서 OpdCTS를 허용할 수 있습니다. (선택 사항)
+- 설정 → 앱 → 관련 실행에서 **Google**을 허용하는 것을 권장합니다. (선택 사항) ColorOS가 OpdCTS의 Google 깨우기를 막으면 재부팅 직후 첫 Gemini 실행이 늦어질 수 있습니다. OpdCTS 설정의 **관련 실행 설정** 버튼으로 바로 찾을 수 있습니다.
 
 [ADB 설정 스크립트 원본 보기](./scripts/adb_setup.ps1)
 
@@ -226,16 +241,15 @@ ADB 원클릭 설정을 사용하지 않거나 원하는 기능만 활성화하�
 
 앱 삭제 전에 다음 설정을 해제하는 것을 권장합니다.
 
-1. OpdCTS 설정에서 **끄기**를 선택합니다.
-2. 전원 버튼 두 번 누르기 기능을 활성화했다면 해제합니다.
-3. OpdCTS 접근성 서비스를 비활성화합니다.
-4. 앱을 삭제합니다.
+1. OpdCTS 설정에서 **도구 → 초기화 → 앱 삭제 전 되돌리기**를 누릅니다. 앱이 꺼지고, 앱이 바꾼 하단 바 길게 누르기·화면 인식·전원 버튼·화면 회전 설정이 원래대로 돌아간 뒤 앱 정보 화면이 열립니다.
+2. 앱 정보 화면에서 **제거**를 눌러 앱을 삭제합니다.
 
-ColorOS 기본 하단 바 및 Gemini 기능을 사용했다면 다음 ADB 명령어로 관련 시스템 설정을 복원할 수 있습니다.
+Android는 앱이 삭제될 때 앱의 코드를 실행하지 않으므로, 1번을 하지 않고 삭제하면 위 설정이 바뀐 채로 남습니다. 이미 삭제했거나 ADB로 바꾼 항목까지 되돌리려면 다음 ADB 명령어를 사용하세요.
 
 ```powershell
 adb shell pm enable --user 0 com.heytap.speechassist
 adb shell settings --user 0 put secure oplus_gesture_handle_cui_enable 1
+adb shell settings --user 0 put secure oplus_home_handle_wake_up_ocr_enable 1
 adb shell settings delete global power_button_short_press
 adb shell settings delete global power_button_double_press
 ```

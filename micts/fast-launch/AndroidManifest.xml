@@ -6,7 +6,12 @@
     <!-- Android 16 Live Updates (normal permission): only for the opt-in camera-island form of the device-log notice. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Experimental overlay mode only (off by default): touch area and background starts without accessibility. -->
+    <!-- First launch: Android's own "allow background activity" prompt (battery-optimization exemption); the user decides. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Experimental Shizuku setup: lets Shizuku list this app for the user's own grant (Shizuku-API provider manifest). -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Experimental overlay mode (off by default): touch area and background starts without accessibility.
+         화면 회전 강제 적용: the 1x1 rotation window must sit below the status bar to see full screen. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- Development permission granted once over ADB; each new log session still needs Android's own confirmation. -->
@@ -14,13 +19,22 @@
     <!-- Settings-screen update check only (AppUpdate: the button, or once per open if left on): GitHub release metadata/APK download and Android's install confirmation. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- App list screen → 시스템 앱 표시 (user request): also preinstalled apps without a launcher icon (e.g. 게임 지원). -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- ColorOS runtime permission (앱 목록 가져오기) over the installed-app list; asked when the app list opens. -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
+    <!-- ColorOS normal permission: opens the highlighted tablet-manager switch on the Enhanced services page. -->
+    <uses-permission android:name="oplus.permission.settings.LAUNCH_FOR_EXPORT" />
     <queries>
         <package android:name="com.android.systemui" />
+        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.android.launcher" />
         <package android:name="com.heytap.speechassist" />
         <package android:name="com.google.android.googlequicksearchbox" />
         <!-- Circle to Search fallback only: the direct call is refused and MiCTS is installed. -->
         <package android:name="com.parallelc.micts" />
+        <!-- 두 번 눌러 앱 열기: checks that the Power Bridge holds com.heytap.tas. -->
+        <package android:name="com.heytap.tas" />
         <!-- 고급 → 앱 설치 프로그램 광고 제거: shows whether this page is frozen. -->
         <package android:name="com.oplus.appdetail" />
         <!-- 개발자 옵션 빠른 접근: waits until Settings makes its developer page available again. -->
@@ -58,6 +72,11 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
+        <!-- 두 번 눌러 앱 열기: entered only by the signed Power Bridge (caller identity checked in code); windowless
+             and blind to the intent. -->
+        <activity android:name=".PowerDoubleActivity" android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
         <activity android:name=".LogAccessActivity" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="" android:launchMode="singleTask" />
         <activity android:name=".SetupCommandActivity" android:exported="true"
@@ -65,6 +84,19 @@
             android:excludeFromRecents="true" android:taskAffinity="" />
         <activity android:name=".TouchAppsActivity" android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+        <!-- 'Disable system optimization' walkthrough, opened as a floating window over Settings; the system language
+             switch it asks for must not recreate it. -->
+        <!-- Not excludeFromRecents: Android keeps an excluded task only while it is the most recent one, so this floating
+             guide was closed ("finish-imm:recent-task-trimmed") each time a step opened a Settings page above it. -->
+        <activity android:name=".SysOptGuideActivity" android:exported="false" android:launchMode="singleTask"
+            android:taskAffinity="dev.padhelper.fastcts.sysopt"
+            android:configChanges="locale|layoutDirection|screenSize|smallestScreenSize|screenLayout|orientation"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+        <!-- Invisible root that holds the guide's Settings page in a task of this app, so 완료 can close it. Not
+             excludeFromRecents either (see SysOptGuideActivity). -->
+        <activity android:name=".SettingsHostActivity" android:exported="false"
+            android:taskAffinity="dev.padhelper.fastcts.settingshost"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".SetupActivity" android:exported="true"
             android:launchMode="singleTask"
             android:taskAffinity=""
@@ -113,5 +145,11 @@
         <!-- Optional update alert: the 24 h check, run only by the system job scheduler while that alert is on. -->
         <service android:name=".Alerts$UpdateJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- Experimental Shizuku setup (Shizuku-API 13.1.5): the Shizuku server hands its binder to this provider; the
+             permission keeps normal apps out (Shizuku's documented declaration). -->
+        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="dev.padhelper.fastcts.shizuku"
+            android:multiprocess="false" android:enabled="true" android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
     </application>
 </manifest>

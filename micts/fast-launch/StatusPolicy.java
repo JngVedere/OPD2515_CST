@@ -86,7 +86,7 @@ final class StatusPolicy {
         if (!logsPermitted) return "기기 로그 권한 필요 · 최초 ADB 설정 안내 참고";
         if (!logActive) return logWaiting ? "기기 로그 확인 창에서 허용 대기" : "기기 로그 승인 필요 · 위쪽 안내를 눌러 승인해주세요";
         if (google != GOOGLE_READY) return "Gemini 요청 불가 · " + googleProblem(google);
-        return "감지 중 · 길게 누르면 Gemini Assistant 요청" + CONFIG_ONLY
+        return "감지 중" + CONFIG_ONLY
             + (secureWrite ? "" : " (보안 설정 쓰기 권한 없음: Google 재연결 생략)");
     }
 

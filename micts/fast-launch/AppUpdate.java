@@ -40,11 +40,29 @@ final class AppUpdate {
         final String version, file, sha256;
         final long code;
         boolean beta;
+        /** The package the session installs, its own download (null: this app's release asset) and the toast wording. */
+        String pkg = PACKAGE, url, label = "업데이트";
         Release(String version, long code, String file, String sha256) {
             this.version = version; this.code = code; this.file = file; this.sha256 = sha256;
         }
-        String apkUrl() { return "https://github.com/" + REPO + "/releases/download/v" + version + "/" + file; }
+        String apkUrl() { return url != null ? url : "https://github.com/" + REPO + "/releases/download/v" + version + "/" + file; }
         String pageUrl() { return "https://github.com/" + REPO + "/releases/tag/v" + version; }
+    }
+
+    /**
+     * 두 번 눌러 앱 열기 (user request: install from the settings screen): the OpdCTS Power Bridge, its own GitHub release
+     * (tag power-bridge-<version>). Pinned like an update: the session commits only if the download matches BRIDGE_SHA256,
+     * and Android rejects any other signing key for an installed bridge.
+     */
+    static final String BRIDGE_VERSION = "1.1", BRIDGE_FILE = "OpdCTS-Power-Bridge-" + BRIDGE_VERSION + ".apk",
+        BRIDGE_SHA256 = "4cd54c9ace98effeb98a9b213b7a460720a3258aba7c4fe2f7bb73d2c102e1ef";
+
+    static Release bridge() {
+        Release release = new Release(BRIDGE_VERSION, 2, BRIDGE_FILE, BRIDGE_SHA256);
+        release.pkg = "com.heytap.tas";
+        release.url = "https://github.com/" + REPO + "/releases/download/power-bridge-" + BRIDGE_VERSION + "/" + BRIDGE_FILE;
+        release.label = "Power Bridge 설치";
+        return release;
     }
 
     /** Pure: the published metadata names this package, a strictly newer code and the release naming rules, else null. */
@@ -88,7 +106,7 @@ final class AppUpdate {
     static void install(Context context, Release release) throws IOException, GeneralSecurityException {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(context.getPackageName());
+        params.setAppPackageName(release.pkg);
         int id = installer.createSession(params);
         boolean committed = false;
         try (PackageInstaller.Session session = installer.openSession(id)) {
@@ -110,15 +128,20 @@ final class AppUpdate {
                 }
             } finally { connection.disconnect(); }
             if (!hex(digest.digest()).equals(release.sha256)) throw new GeneralSecurityException("SHA-256 mismatch");
-            Intent status = new Intent(context, Result.class);
+            Intent status = new Intent(context, Result.class).putExtra(Result.LABEL, release.label)
+                .putExtra(Result.TARGET, release.pkg).putExtra(Result.SESSION, id);
             // Mutable: PackageInstaller fills in the status extras. Explicit component, own package only.
             PendingIntent pending = PendingIntent.getBroadcast(context, id, status,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+            if (PowerDoubleActivity.BRIDGE_PACKAGE.equals(release.pkg)) beginBridgeInstall(context, id);
             session.commit(pending.getIntentSender());
             committed = true;
             Log.i(TAG, "install session committed version=" + release.version);
         } finally {
-            if (!committed) installer.abandonSession(id);
+            if (!committed) {
+                installer.abandonSession(id);
+                clearBridgeInstall(context, id);
+            }
         }
     }
 
@@ -152,9 +175,56 @@ final class AppUpdate {
         return text.toString();
     }
 
+    // Persist across activity/process recreation. ColorOS can report an aborted session even after installing Bridge.
+    private static android.content.SharedPreferences bridgeInstallPrefs(Context context) {
+        return context.getSharedPreferences("bridge_install", Context.MODE_PRIVATE);
+    }
+
+    static void beginBridgeInstall(Context context, int session) {
+        bridgeInstallPrefs(context).edit().putInt("session", session)
+            .putBoolean("installed_before", PowerDoubleActivity.bridgeInstalled(context))
+            .putInt("status", PackageInstaller.STATUS_PENDING_USER_ACTION).commit();
+    }
+
+    static void clearBridgeInstall(Context context, int session) {
+        android.content.SharedPreferences saved = bridgeInstallPrefs(context);
+        if (saved.getInt("session", -1) == session) saved.edit().clear().apply();
+    }
+
+    static void recordBridgeInstallStatus(Context context, int session, int status) {
+        android.content.SharedPreferences saved = bridgeInstallPrefs(context);
+        if (session < 0 || saved.getInt("session", -1) != session) return;
+        saved.edit().putInt("status", status).apply();
+        context.sendBroadcast(new Intent(BarService.STATE_CHANGED).setPackage(context.getPackageName()));
+    }
+
+    /** Called only after returning to the focused settings screen; consumes one result, never a callback alone. */
+    static String takeBridgeInstallResult(Context context) {
+        android.content.SharedPreferences saved = bridgeInstallPrefs(context);
+        int session = saved.getInt("session", -1);
+        if (session < 0) return null;
+        int status = saved.getInt("status", PackageInstaller.STATUS_PENDING_USER_ACTION);
+        boolean installed = PowerDoubleActivity.bridgeInstalled(context);
+        String message;
+        if (installed && (!saved.getBoolean("installed_before", false) || status == PackageInstaller.STATUS_SUCCESS))
+            message = "설치를 완료했습니다";
+        else if (status < 0 || status == PackageInstaller.STATUS_SUCCESS) return null;
+        else message = status == PackageInstaller.STATUS_FAILURE_ABORTED ? "Power Bridge 설치를 취소했습니다."
+            : "Power Bridge 설치를 하지 못했습니다 (" + status + ").";
+        clearBridgeInstall(context, session);
+        return message;
+    }
+
     /** Install session status: opens Android's confirmation; success replaces (and restarts) this app. */
     public static final class Result extends BroadcastReceiver {
+        /** What was installed, for the toasts ("업데이트", "Power Bridge 설치"). */
+        static final String LABEL = "label";
+        static final String TARGET = "target_package", SESSION = "install_session";
+
         @Override public void onReceive(Context context, Intent intent) {
+            String label = intent.getStringExtra(LABEL) == null ? "업데이트" : intent.getStringExtra(LABEL);
+            boolean bridge = PowerDoubleActivity.BRIDGE_PACKAGE.equals(intent.getStringExtra(TARGET))
+                || "Power Bridge 설치".equals(label);
             int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 Intent confirm = Build.VERSION.SDK_INT >= 33 ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)
@@ -163,13 +233,16 @@ final class AppUpdate {
                     if (confirm != null) context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 } catch (RuntimeException blocked) {
                     Log.w(TAG, "confirmation unavailable", blocked);
+                    if (bridge) clearBridgeInstall(context, intent.getIntExtra(SESSION, -1));
                     Toast.makeText(context, "설치 확인 화면을 열지 못했습니다. 설정 화면에서 다시 시도해주세요.", Toast.LENGTH_LONG).show();
                 }
+            } else if (bridge) {
+                recordBridgeInstallStatus(context, intent.getIntExtra(SESSION, -1), status);
             } else if (status != PackageInstaller.STATUS_SUCCESS) {
                 String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
                 Log.w(TAG, "install failed status=" + status + " " + message);
-                Toast.makeText(context, status == PackageInstaller.STATUS_FAILURE_ABORTED ? "업데이트를 취소했습니다."
-                    : "업데이트를 설치하지 못했습니다 (" + status + ").", Toast.LENGTH_LONG).show();
+                Toast.makeText(context, status == PackageInstaller.STATUS_FAILURE_ABORTED ? label + "를 취소했습니다."
+                    : label + "를 하지 못했습니다 (" + status + ").", Toast.LENGTH_LONG).show();
             }
         }
     }

@@ -64,12 +64,23 @@ Choose either the bottom touch area or the native ColorOS navigation bar. Gemini
 | Root access | Not required |
 | ADB | Required for certain trigger modes |
 
-### Required Apps
+### Required Apps (Dependencies)
 
-- **[Google](https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox)** — Used to launch Circle to Search and Gemini.
-- **[Google Speech Recognition & Synthesis](https://play.google.com/store/search?q=google+speech+services&c=apps)** — Recommended for compatibility.
+| App | Package | Required | Purpose |
+| --- | --- | --- | --- |
+| **[Google](https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox)** | `com.google.android.googlequicksearchbox` | Yes | Launches Circle to Search and Gemini. |
+| **[Google Speech Recognition & Synthesis](https://play.google.com/store/search?q=google+speech+services&c=apps)** | `com.google.android.tts` | Optional | Voice search in Gemini. |
+| **Breeno** (built into ColorOS) | `com.heytap.speechassist` | Yes, for the ColorOS bottom bar mode | Detects the long press on the bottom bar. |
+| **[Shizuku](https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api)** | `moe.shizuku.privileged.api` | Optional | First-time setup without a PC (Shizuku integration). |
 
 If your device does not have Google services, set up Google services and the Play Store first.
+
+**Keep Breeno disabled, not uninstalled.** The ColorOS bottom bar mode detects, through the device log, the Breeno start request the system logs when you long-press the bottom bar. With Breeno disabled, only the request is logged and Breeno does not open; if Breeno is uninstalled (for example with Canta), no request is logged and nothing is detected. If you already removed it, restore the copy still on the system and disable it again. (The bottom touch area mode does not need Breeno.)
+
+```powershell
+adb shell cmd package install-existing com.heytap.speechassist
+adb shell pm disable-user --user 0 com.heytap.speechassist
+```
 
 Starting with version 0.3.6, MiCTS is no longer required. If it is already installed, it is used as a fallback only when direct launching fails.
 
@@ -84,12 +95,16 @@ OpdCTS uses the following permissions depending on the selected trigger mode and
 | Permission | Purpose |
 | --- | --- |
 | Accessibility service | Maintain the bottom touch area and launch the selected app. |
-| `READ_LOGS` | Detect native ColorOS navigation bar gestures and power button long presses. |
+| `READ_LOGS` | Detect native ColorOS navigation bar gestures and power button presses, the bottom bar long press in touch-area mode (compatibility option), and app switches for per-app screen rotation and the per-app touch area. |
 | `WRITE_SECURE_SETTINGS` | Support automatic accessibility recovery, gesture switching, and system utilities. |
 | `INTERNET` | Check for new versions and download APKs. |
 | `REQUEST_INSTALL_PACKAGES` | Request installation of in-app updates. |
 | `POST_NOTIFICATIONS` | Show device log connection and update notifications. |
 | `POST_PROMOTED_NOTIFICATIONS` | Support live notifications, such as those displayed in the camera island. |
+| `SYSTEM_ALERT_WINDOW` | Full-screen detection for forced screen rotation; run without accessibility (experimental, off by default). |
+| `QUERY_ALL_PACKAGES`, ColorOS `GET_INSTALLED_APPS` | List installed apps (including system apps) in the app selection screens. |
+| Shizuku (`moe.shizuku.manager.permission.API_V23`) | Run the first-time setup on the device without a PC (Shizuku integration). |
+| ColorOS `oplus.permission.settings.LAUNCH_FOR_EXPORT` | Open Enhanced services from the accessibility warning guide (granted at installation). |
 | Battery optimization exemption | Minimize service interruptions during background operation. |
 | Background execution | Keep the service running during screen transitions and extended use. |
 
@@ -178,7 +193,7 @@ ADB must be added to your PATH or otherwise be available from PowerShell.
 Setup is complete once you have finished all the steps above.
 
 - After locking the app in Recents, you can turn off **Show in Recents** in OpdCTS to hide its settings screen from the recent apps list.
-- If needed, go to Settings → Apps → Associated launch and allow OpdCTS (optional).
+- We recommend allowing **Google** in Settings → Apps → Associated launch (optional). If ColorOS blocks OpdCTS from waking Google, the first Gemini launch right after a reboot can be slow. The **관련 실행 설정** button in OpdCTS settings takes you there.
 
 [View the ADB setup script](./scripts/adb_setup.ps1)
 
@@ -210,16 +225,15 @@ You can reopen OpdCTS settings in any of the following ways:
 
 Before uninstalling the app, we recommend taking the following steps:
 
-1. Select **Turn off** in OpdCTS settings.
-2. Disable the double-press power button feature if you have enabled it.
-3. Disable the OpdCTS accessibility service.
-4. Uninstall the app.
+1. In OpdCTS settings, tap **도구 → 초기화 → 앱 삭제 전 되돌리기** (restore before uninstalling). The app turns itself off, restores the bottom bar long press, screen recognition, power button and screen rotation settings it changed, and opens its app info screen.
+2. Tap **Uninstall** on the app info screen.
 
-If you used the native ColorOS navigation bar or Gemini features, you can restore the relevant system settings using these ADB commands:
+Android runs none of an app's code when it is uninstalled, so if you skip step 1 those settings stay changed. If you already uninstalled the app, or to also undo what ADB changed, use these ADB commands:
 
 ```powershell
 adb shell pm enable --user 0 com.heytap.speechassist
 adb shell settings --user 0 put secure oplus_gesture_handle_cui_enable 1
+adb shell settings --user 0 put secure oplus_home_handle_wake_up_ocr_enable 1
 adb shell settings delete global power_button_short_press
 adb shell settings delete global power_button_double_press
 ```

@@ -14,9 +14,6 @@
 !/App-Release.json
 !/App-Release-Beta.json
 !/Build-Release.ps1
-!/Test-AndroidRecovery.ps1
-!/Test-NativeBar.ps1
-!/Test-Release.ps1
 
 !/micts/
 /micts/*
@@ -31,6 +28,21 @@
 !/micts/fast-launch/res/**
 
 # Generated files and credentials are excluded even inside allowed folders.
+# Local device records, tool state and verification APKs stay private.
+/.setup/
+/.claude/
+/.ai-review/
+/output/
+/qa/
+/backups/
+/OPPO 인증용 APK/
+**/shared_prefs/
+**/bugreport*
+**/logcat*
+*.hprof
+*.perfetto-trace
+# Local test scripts.
+[Tt]est-*.ps1
 **/build/
 **/.gradle/
 **/.kotlin/
