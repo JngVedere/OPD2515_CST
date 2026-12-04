@@ -29,6 +29,7 @@ public final class SetupActivity extends Activity {
     private Switch bridgeSwitch;
     /** 두 번 눌러 앱 열기 → 세부 설정: "OpdCTS Bridge APK: 설치됨 / 미설치" and its 삭제 / 설치 button (user request). */
     private TextView bridgeApkState, bridgeApkAction;
+    private Boolean bridgeApkPresent;
     private int secondary;
     /** Theme primary text colour with its disabled state, so a disabled slider label looks disabled. */
     private android.content.res.ColorStateList primary;
@@ -474,7 +475,7 @@ public final class SetupActivity extends Activity {
         apkRow.addView(infoMark("OpdCTS Bridge APK", "두 번 눌러 앱 열기에는 중간에 com.heytap.tas라는 이름의 앱이 필요합니다.\n"
             + "Bridge 앱으로 해당 호출을 받아서 다른 앱을 연결합니다."));
         apkRow.addView(new android.view.View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        bridgeApkAction = pill(apkRow, "", () -> { if (PowerDoubleActivity.bridgeInstalled(this)) removeBridge(); else installBridge(); });
+        bridgeApkAction = pill(apkRow, "", this::bridgeApkClicked);
         ((LinearLayout.LayoutParams) bridgeApkAction.getLayoutParams()).rightMargin = 0;
         section.addView(apkRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         section = bridgeSection;
@@ -2581,7 +2582,8 @@ public final class SetupActivity extends Activity {
     }
 
     private void bridgeAdbGuide() {
-        String state = "현재 상태 : " + (PowerDoubleActivity.bridgeInstalled(this) && BarService.bridgeDouble(this) ? "켜짐" : "꺼짐");
+        Boolean present = PowerDoubleActivity.bridgePresence(this);
+        String state = "현재 상태 : " + (present == null ? "조회 실패" : present && BarService.bridgeDouble(this) ? "켜짐" : "꺼짐");
         int user = getApplicationInfo().uid / 100000;
         String command = "adb shell am start --user " + user + " -n " + getPackageName()
             + "/.SetupCommandActivity --ez setup_bridge_double ";
@@ -2981,7 +2983,15 @@ public final class SetupActivity extends Activity {
      */
     private void bridgeDouble(boolean on) {
         if (bridgeResetRunning) { setSynced(bridgeSwitch, BarService.bridgeDouble(this)); return; }
-        if (on && !PowerDoubleActivity.bridgeInstalled(this)) { setSynced(bridgeSwitch, false); bridgeInstallGuide(); return; }
+        if (on) {
+            Boolean present = PowerDoubleActivity.bridgePresence(this);
+            if (present == null) {
+                setSynced(bridgeSwitch, BarService.bridgeDouble(this));
+                showBridgeReadFailure();
+                return;
+            }
+            if (!present) { setSynced(bridgeSwitch, false); bridgeInstallGuide(); return; }
+        }
         bridgeSwitch.setEnabled(false);
         bridgeWrites++; // any read already under way is now stale
         Context app = getApplicationContext();
@@ -2991,7 +3001,7 @@ public final class SetupActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 bridgeSwitch.setEnabled(true);
                 if (now != null) preferences.edit().putBoolean(BarService.BRIDGE_DOUBLE, now).apply();
-                else Toast.makeText(this, "Power Bridge에 연결하지 못했습니다.\nPower Bridge를 다시 설치해주세요.", Toast.LENGTH_LONG).show();
+                else showBridgeReadFailure();
                 setSynced(bridgeSwitch, BarService.bridgeDouble(this));
                 refresh();
             });
@@ -3000,6 +3010,17 @@ public final class SetupActivity extends Activity {
 
     /** Switch changes made on this screen; a read that started before one of them is stale and dropped. */
     private int bridgeWrites;
+
+    private void showBridgeReadFailure() {
+        Toast.makeText(this, "Power Bridge 상태 조회 실패\n기존 설정을 유지합니다.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void bridgeApkClicked() {
+        Boolean present = PowerDoubleActivity.bridgePresence(this);
+        if (present == null || !present.equals(bridgeApkPresent)) { refresh(); syncBridgeFlag(); }
+        else if (present) removeBridge();
+        else installBridge();
+    }
 
     /**
      * The switch shows the bridge's stored flag (also after a bridge reinstall, which resets it to off). Device
@@ -3012,11 +3033,11 @@ public final class SetupActivity extends Activity {
         int writes = bridgeWrites;
         new Thread(() -> {
             // No bridge is a known off state; a failed read of an installed bridge is unknown.
-            Boolean stored = PowerDoubleActivity.bridgeInstalled(app) ? PowerDoubleActivity.bridgeFlag(app, null) : Boolean.FALSE;
+            Boolean stored = PowerDoubleActivity.bridgeFlag(app, null, true);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || writes != bridgeWrites) return;
                 if (stored == null) {
-                    Toast.makeText(this, "Power Bridge 상태 조회 실패\n기존 설정을 유지합니다.", Toast.LENGTH_SHORT).show();
+                    showBridgeReadFailure();
                     return;
                 }
                 if (stored == BarService.bridgeDouble(this)) return;
@@ -3041,7 +3062,7 @@ public final class SetupActivity extends Activity {
         bridgeWrites++; // invalidate a read already in flight
         Context app = getApplicationContext();
         new Thread(() -> {
-            Boolean result = PowerDoubleActivity.bridgeInstalled(app) ? PowerDoubleActivity.bridgeFlag(app, false) : Boolean.FALSE;
+            Boolean result = PowerDoubleActivity.bridgeFlag(app, false, true);
             boolean off = Boolean.FALSE.equals(result);
             if (off) preferences.edit().putBoolean(BarService.BRIDGE_DOUBLE, false).apply();
             runOnUiThread(() -> {
@@ -3154,9 +3175,12 @@ public final class SetupActivity extends Activity {
 
     private String doubleState() {
         if (PowerButton.applied(this)) return "이전 버전 설정 복구 필요 · 도구 → 실험적 기능에서 복구해주세요";
-        if (BarService.bridgeDouble(this)) return PowerDoubleActivity.bridgeInstalled(this)
-            ? "켜짐 · ColorOS 두 번 누르기 → Power Bridge → 선택한 기능 (기기 로그 없음)"
-            : "Power Bridge 앱 필요 · 설치 전까지 두 번 눌러도 아무 일도 일어나지 않음";
+        if (BarService.bridgeDouble(this)) {
+            Boolean present = PowerDoubleActivity.bridgePresence(this);
+            if (present == null) return "Power Bridge 상태 조회 실패";
+            return present ? "켜짐 · ColorOS 두 번 누르기 → Power Bridge → 선택한 기능 (기기 로그 없음)"
+                : "Power Bridge 앱 필요 · 설치 전까지 두 번 눌러도 아무 일도 일어나지 않음";
+        }
         return "꺼짐 · 전원 버튼은 원래대로 동작";
     }
 
@@ -3843,6 +3867,9 @@ public final class SetupActivity extends Activity {
         String google = ShizukuSetup.GOOGLE;
         int googleState = enabledState(google);
         row.add("Google 앱", googleState == 1, googleState == 1 ? "설치됨" : googleState == 0 ? "사용 중지됨" : "없음");
+        int speechState = enabledState("com.google.android.tts");
+        row.add("Speech Recognition & Synthesis", null,
+            speechState == 1 ? "설치됨" : speechState == 0 ? "설치됨, 사용 중지됨" : "설치 안 됨");
         String assistant = secureString(VoiceRepair.ASSISTANT), voice = secureString(VoiceRepair.KEY);
         row.add("기본 디지털 어시스턴트", assistant != null && assistant.startsWith(google + "/"),
             assistant == null || assistant.isEmpty() ? "없음" : assistant.startsWith(google + "/") ? "Google" : assistant.split("/")[0]);
@@ -3910,7 +3937,7 @@ public final class SetupActivity extends Activity {
     /** ✓ when in a good state, else no mark (never ✗): for rows the current mode does not need. */
     private static Boolean good(boolean ok) { return ok ? Boolean.TRUE : null; }
 
-    /** 1 enabled, 0 disabled, -1 not installed (both packages are in the manifest's queries). */
+    /** 1 enabled, 0 disabled, -1 not installed. These packages are in the manifest's queries. */
     private int enabledState(String pkg) {
         try {
             if (!getPackageManager().getApplicationInfo(pkg, 0).enabled) return 0;
@@ -4069,9 +4096,9 @@ public final class SetupActivity extends Activity {
         String powerTarget = BarService.target(this, BarService.POWER_TARGET);
         powerTargetLabel.setText("길게 누르면: " + (GoogleAction.gemini(powerTarget) ? GoogleAction.label(powerTarget)
             : preferences.getString(BarService.POWER_TARGET_LABEL, "Gemini Assistant (기본)")));
-        boolean bridgeApk = PowerDoubleActivity.bridgeInstalled(this);
-        bridgeApkState.setText("OpdCTS Bridge APK: " + (bridgeApk ? "설치됨" : "미설치"));
-        bridgeApkAction.setText(bridgeApk ? "삭제" : "설치");
+        bridgeApkPresent = PowerDoubleActivity.bridgePresence(this);
+        bridgeApkState.setText("OpdCTS Bridge APK: " + (bridgeApkPresent == null ? "조회 실패" : bridgeApkPresent ? "설치됨" : "미설치"));
+        bridgeApkAction.setText(bridgeApkPresent == null ? "다시 확인" : bridgeApkPresent ? "삭제" : "설치");
         String bridgeTarget = BarService.target(this, BarService.BRIDGE_TARGET);
         bridgeTargetLabel.setText("두 번 누르면: " + (GoogleAction.gemini(bridgeTarget) ? GoogleAction.label(bridgeTarget)
             : preferences.getString(BarService.BRIDGE_TARGET_LABEL, "Google 검색 (기본)")));

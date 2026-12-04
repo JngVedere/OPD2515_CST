@@ -181,9 +181,12 @@ final class AppUpdate {
     }
 
     static void beginBridgeInstall(Context context, int session) {
-        bridgeInstallPrefs(context).edit().putInt("session", session)
-            .putBoolean("installed_before", PowerDoubleActivity.bridgeInstalled(context))
-            .putInt("status", PackageInstaller.STATUS_PENDING_USER_ACTION).commit();
+        Boolean installed = PowerDoubleActivity.bridgePresence(context);
+        android.content.SharedPreferences.Editor saved = bridgeInstallPrefs(context).edit().putInt("session", session)
+            .putInt("status", PackageInstaller.STATUS_PENDING_USER_ACTION);
+        if (installed == null) saved.remove("installed_before");
+        else saved.putBoolean("installed_before", installed);
+        saved.commit();
     }
 
     static void clearBridgeInstall(Context context, int session) {
@@ -204,11 +207,14 @@ final class AppUpdate {
         int session = saved.getInt("session", -1);
         if (session < 0) return null;
         int status = saved.getInt("status", PackageInstaller.STATUS_PENDING_USER_ACTION);
-        boolean installed = PowerDoubleActivity.bridgeInstalled(context);
+        Boolean installed = PowerDoubleActivity.bridgePresence(context);
+        if (installed == null) return null;
+        boolean knownAbsentBefore = saved.contains("installed_before") && !saved.getBoolean("installed_before", false);
         String message;
-        if (installed && (!saved.getBoolean("installed_before", false) || status == PackageInstaller.STATUS_SUCCESS))
+        if (installed && (knownAbsentBefore || status == PackageInstaller.STATUS_SUCCESS))
             message = "설치를 완료했습니다";
         else if (status < 0 || status == PackageInstaller.STATUS_SUCCESS) return null;
+        else if (installed && !saved.contains("installed_before")) message = "Power Bridge가 설치되어 있습니다.";
         else message = status == PackageInstaller.STATUS_FAILURE_ABORTED ? "Power Bridge 설치를 취소했습니다."
             : "Power Bridge 설치를 하지 못했습니다 (" + status + ").";
         clearBridgeInstall(context, session);

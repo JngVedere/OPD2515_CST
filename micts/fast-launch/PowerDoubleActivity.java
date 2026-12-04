@@ -32,9 +32,17 @@ public final class PowerDoubleActivity extends Activity {
 
     /** The Power Bridge (not OPPO's wallet) holds com.heytap.tas: same package name and the pinned certificate. */
     static boolean bridgeInstalled(android.content.Context context) {
+        return Boolean.TRUE.equals(bridgePresence(context));
+    }
+
+    /** False means there is no signed bridge. Null means the package manager could not answer. */
+    static Boolean bridgePresence(android.content.Context context) {
         try {
             return context.getPackageManager().hasSigningCertificate(BRIDGE_PACKAGE, hex(BRIDGE_CERT), PackageManager.CERT_INPUT_SHA256);
-        } catch (RuntimeException unavailable) { return false; }
+        } catch (RuntimeException unavailable) {
+            Log.w("PadBridge", "bridge presence unavailable", unavailable);
+            return null;
+        }
     }
 
     /**
@@ -43,11 +51,18 @@ public final class PowerDoubleActivity extends Activity {
      * Returns the stored value, or null when the bridge is missing or refused. Blocking (the bridge may start).
      */
     static Boolean bridgeFlag(android.content.Context context, Boolean on) {
-        if (!bridgeInstalled(context)) return null;
+        return bridgeFlag(context, on, false);
+    }
+
+    /** For sync and cleanup, a confirmed missing bridge is equivalent to its flag being off. */
+    static Boolean bridgeFlag(android.content.Context context, Boolean on, boolean absentIsOff) {
+        Boolean present = bridgePresence(context);
+        if (present == null) return null;
+        if (!present) return absentIsOff ? Boolean.FALSE : null;
         try {
             android.os.Bundle result = context.getContentResolver().call(FLAG_AUTHORITY, on == null ? "get" : "set",
                 on == null ? null : String.valueOf(on), null);
-            return result == null ? null : result.getBoolean("on");
+            return result == null || !result.containsKey("on") ? null : result.getBoolean("on");
         } catch (RuntimeException refused) {
             Log.w("PadBridge", "bridge flag unavailable: " + refused);
             return null;

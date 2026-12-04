@@ -103,10 +103,18 @@ final class VoiceRepair {
         return execute(context, false) == REBOUND;
     }
 
-    /** prepare() outcomes for diagnostics; only positive values let the request go on to Gemini. */
+    /** prepare() outcomes for diagnostics. Positive values permit an attempt to open a Google session. */
     static final int REBOUND = 1, NO_WSS = 2, NOT_GOOGLE = 3, BUSY = -1, RESTORE_PENDING = -2, NOT_RESTORED = -3, INTERRUPTED = -4, ERROR = -5;
 
     static boolean ready(int outcome) { return outcome > 0; }
+
+    /** A refused rebind can leave the original Google selection intact. A pending restore must finish first. */
+    static synchronized boolean canUseGoogleSelection(Context context) {
+        try {
+            return !busy() && !prefs(context).contains(PENDING)
+                && googleSelected(Settings.Secure.getString(context.getContentResolver(), KEY));
+        } catch (RuntimeException unavailable) { return false; }
+    }
 
     static String describe(int outcome) {
         switch (outcome) {
@@ -122,7 +130,7 @@ final class VoiceRepair {
     }
 
     /**
-     * Gemini launch, off the main thread. Reuse any in-flight work through its full settle interval.
+     * Google session launch, off the main thread. Reuse in-flight work through its full settle interval.
      */
     static int prepare(Context context) {
         return execute(context, true);

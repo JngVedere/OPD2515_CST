@@ -15,8 +15,7 @@ import java.util.function.Consumer;
  * Opens Circle to Search with the system call MiCTS (parallelcc, GPL-3.0) uses: the selected Google assistant session with an
  * omni entry point. Written from those call facts; no MiCTS code is included.
  * Device (OPD2515, 0.3.6): the entry key alone selects Circle to Search (values 0, 1 and 2 all open it; without it the
- * same call opens Gemini); the attribution tag and MiCTS's own marker key change nothing; no Google warm-up is needed,
- * also right after recents clear-all.
+ * same call opens Gemini). A confirmed long press refreshes the existing Google voice connection before requesting CTS.
  */
 final class CtsSession {
     static final String ENTRY_KEY = "omni.entry_point";
@@ -34,19 +33,48 @@ final class CtsSession {
         return power != null && keyguard != null && LogTrigger.ctsScreen(power.isInteractive(), keyguard.isKeyguardLocked());
     }
 
-    /** Main thread. A normal request proceeds immediately. Recheck the caller's lifecycle and target in proceed. */
+    /** Main thread, after the user action is confirmed. Keep the selected target and screen gates through preparation. */
     static void afterPreparation(Context context, Handler handler, BooleanSupplier current, Consumer<Boolean> proceed) {
-        afterPreparation(context, handler, current, proceed, SystemClock.elapsedRealtime() + VoiceRepair.MAX_WAIT_MS);
+        afterPreparation(context, handler, current, false, proceed);
     }
 
-    private static void afterPreparation(Context context, Handler handler, BooleanSupplier current, Consumer<Boolean> proceed, long deadline) {
+    static void afterPreparation(Context context, Handler handler, BooleanSupplier current, boolean rebind, Consumer<Boolean> proceed) {
+        if (!current.getAsBoolean() || !screenAllows(context)) { proceed.accept(false); return; }
+        if (!rebind || !BootRecovery.permitted(context)) { awaitPrepared(context, handler, current, proceed); return; }
+        Context app = context.getApplicationContext();
+        long start = SystemClock.elapsedRealtime();
+        try {
+            new Thread(() -> {
+                int prepared;
+                try { prepared = screenAllows(app) ? VoiceRepair.prepare(app) : VoiceRepair.INTERRUPTED; }
+                catch (RuntimeException unavailable) { prepared = VoiceRepair.ERROR; }
+                int result = prepared;
+                handler.post(() -> {
+                    Log.i("PadCts", "Circle to Search preparation outcome=" + result
+                        + " elapsed=" + (SystemClock.elapsedRealtime() - start) + "ms");
+                    if (VoiceRepair.ready(result) || (result == VoiceRepair.NOT_RESTORED && VoiceRepair.canUseGoogleSelection(app)))
+                        awaitPrepared(context, handler, current, proceed);
+                    else proceed.accept(false);
+                });
+            }, "PadCtsPrepare").start();
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
+            Log.w("PadCts", "Circle to Search preparation worker unavailable");
+            awaitPrepared(context, handler, current, proceed);
+        }
+    }
+
+    private static void awaitPrepared(Context context, Handler handler, BooleanSupplier current, Consumer<Boolean> proceed) {
+        awaitPrepared(context, handler, current, proceed, SystemClock.elapsedRealtime() + VoiceRepair.MAX_WAIT_MS);
+    }
+
+    private static void awaitPrepared(Context context, Handler handler, BooleanSupplier current, Consumer<Boolean> proceed, long deadline) {
         if (!current.getAsBoolean() || !screenAllows(context)) { proceed.accept(false); return; }
         VoiceRepair.resync(context);
         long delay = VoiceRepair.busy() ? 100 : VoiceRepair.resyncDelay();
         if (delay == 0) { proceed.accept(true); return; }
         long remaining = deadline - SystemClock.elapsedRealtime();
         if (remaining <= 0) { proceed.accept(false); return; }
-        handler.postDelayed(() -> afterPreparation(context, handler, current, proceed, deadline), Math.min(delay, remaining));
+        handler.postDelayed(() -> awaitPrepared(context, handler, current, proceed, deadline), Math.min(delay, remaining));
     }
 
     static long lastAcceptedAt() { return lastAcceptedAt; }

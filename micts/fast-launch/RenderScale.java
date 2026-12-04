@@ -103,8 +103,11 @@ final class RenderScale {
             throw new IOException("이 앱에 별도의 시스템 배율 설정이 있어 변경할 수 없습니다.");
         }
         for (String name : present) {
-            if (owned.contains(name) && (!before.on(name, pkg)
-                    || !"true".equals(before.entry(name, "rawOverrides", pkg)))) {
+            // Uninstalling a package clears the evaluated override but leaves the raw one to reset.
+            String evaluated = before.entry(name, "packageOverrides", pkg);
+            boolean clearingRawOnly = percent == DEFAULT && evaluated == null;
+            if (owned.contains(name) && (!"true".equals(before.entry(name, "rawOverrides", pkg))
+                    || (!clearingRawOnly && !"true".equals(evaluated)))) {
                 throw new IOException("앱의 배율이 외부에서 바뀌었습니다. 기존 설정을 보호하기 위해 변경을 중단했습니다.");
             }
         }
@@ -143,6 +146,13 @@ final class RenderScale {
     }
 
     static synchronized void restoreAll(Context context) throws IOException {
-        for (String pkg : saved(context).getAll().keySet()) change(context, pkg, DEFAULT);
+        IOException failure = null;
+        for (String pkg : saved(context).getAll().keySet()) {
+            try { change(context, pkg, DEFAULT); }
+            catch (IOException error) {
+                if (failure == null) failure = error; else failure.addSuppressed(error);
+            }
+        }
+        if (failure != null) throw failure;
     }
 }

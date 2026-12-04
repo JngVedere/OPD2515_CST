@@ -41,7 +41,7 @@ public final class BarService extends AccessibilityService {
     private boolean moved, holdFired;
     private boolean pressActive, replayingTap;
     private SwipeTrace touchTrace;
-    /** A refused/cancelled replay is shown as unavailable until the user retries or accessibility reconnects. */
+    /** A replay the service cannot dispatch is shown as unavailable until retry or reconnection. */
     private String tapReplayFailure;
     private long tapReplayId;
     private Runnable replayDispatch;
@@ -499,8 +499,8 @@ public final class BarService extends AccessibilityService {
                         if (description == gestures[gestures.length - 1]) finishTapReplay(request);
                     }
                     @Override public void onCancelled(GestureDescription description) {
-                        // A fresh touch can interrupt a swipe without making the feature unavailable.
-                        if (swipe) finishTapReplay(request); else failTapReplay(request);
+                        // Android can interrupt either gesture when another touch starts.
+                        finishTapReplay(request);
                     }
                 };
                 // Queue the continuations together so the system can schedule adjoining timestamps.
@@ -890,11 +890,12 @@ public final class BarService extends AccessibilityService {
     }
 
     private void launchCts(String record, long attempt, String pref, String selected, boolean retry) {
-        CtsSession.afterPreparation(this, handler, () -> currentCts(record, attempt, pref, selected), prepared -> {
+        boolean rebind = !retry && (MainActivity.TARGET_COMPONENT.equals(pref) || POWER_TARGET.equals(pref));
+        CtsSession.afterPreparation(this, handler, () -> currentCts(record, attempt, pref, selected), rebind, prepared -> {
             if (!currentCts(record, attempt, pref, selected)) {
                 attemptUpdate(this, record, attempt, StatusPolicy.CANCELLED, "화면 또는 실행 대상이 변경돼 실행 취소");
             } else if (!prepared) {
-                attemptUpdate(this, record, attempt, StatusPolicy.FAILED, "Google 음성 서비스 준비 시간 초과");
+                attemptUpdate(this, record, attempt, StatusPolicy.FAILED, "Google 음성 연결을 준비하지 못함");
                 CtsSession.showUnavailable(this);
             } else if (CtsSession.open(this)) {
                 ctsAt = CtsSession.lastAcceptedAt();
@@ -1427,6 +1428,8 @@ public final class BarService extends AccessibilityService {
         view.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    // If the overlay received a new press while relayout was pending, don't inject over it.
+                    if (replayingTap && !replaySent) finishTapReplay(tapReplayId);
                     pressActive = true;
                     moved = false; holdFired = false;
                     pressDown = event.getDownTime();

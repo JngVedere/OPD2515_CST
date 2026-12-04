@@ -45,7 +45,6 @@ final class ShellSession {
         try {
             active = ShizukuSetup.startShell(command);
             active.getOutputStream().close(); // This screen runs scripts, not an interactive stdin/PTY session.
-            synchronized (this) { process = active; }
             // The private first line is the process-group ID, printed before any user script can run.
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(active.getInputStream(), StandardCharsets.UTF_8))) {
                 String pid = reader.readLine();
@@ -54,7 +53,12 @@ final class ShellSession {
                 catch (NumberFormatException invalid) { throw new java.io.IOException("Shell 실행 정보를 받지 못했습니다."); }
                 if (id <= 1) throw new java.io.IOException("Shell 실행 정보를 받지 못했습니다.");
                 boolean stop;
-                synchronized (this) { group = id; stop = stopping; }
+                // Publish the process and group together. A stop before this point is handled here.
+                synchronized (this) {
+                    process = active;
+                    group = id;
+                    stop = stopping;
+                }
                 if (stop) ShizukuSetup.stopShell(active, id);
                 else {
                     char[] buffer = new char[2048];
@@ -74,7 +78,9 @@ final class ShellSession {
             synchronized (this) { status = stopping ? "중지했습니다." : "종료 코드: " + exit; }
         } catch (Exception | LinkageError failure) {
             synchronized (this) {
-                status = stopping ? "중지했습니다." : "실행 실패: " + failure.getClass().getSimpleName();
+                if (!stopping) status = "실행 실패: " + failure.getClass().getSimpleName();
+                else if (active != null && group == 0) status = "명령 중지를 확인하지 못했습니다.";
+                else status = "중지했습니다.";
                 if (!stopping && failure.getMessage() != null && output.length() < MAX_OUTPUT)
                     output.append(failure.getMessage(), 0, Math.min(failure.getMessage().length(), MAX_OUTPUT - output.length()));
             }

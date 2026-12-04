@@ -5,6 +5,7 @@ OpdCTS의 버전별 변경 사항입니다. 최신 버전이 위에 있습니다
 
 | 버전 | 채널 | 날짜 |
 | --- | --- | --- |
+| [v0.5.0](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0) | 정식 | 2026-12-05 |
 | [v0.5.0-beta2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta2) | 베타 | 2026-12-04 |
 | [v0.5.0-beta](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta) | 베타 | 2026-12-03 |
 | [v0.4.1-patch3](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.4.1-patch3) | 베타 | 2026-11-26 |
@@ -22,6 +23,28 @@ OpdCTS의 버전별 변경 사항입니다. 최신 버전이 위에 있습니다
 | [v0.3.2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.3.2) | 정식 | 2026-11-16 |
 | [v0.3.0](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.3.0) | 정식 | 2026-11-15 |
 | [v0.2.6](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.2.6) | 정식 | 2026-11-15 |
+
+---
+
+## [v0.5.0](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0) · 2026-12-05 · 정식
+
+0.5.0-beta2 이후 최근 앱에 서클 투 서치가 남아 있을 때 다시 열리지 않던 문제를 개선하고, 하단 길게 누르기와 연속 터치 동작을 다듬었습니다.
+
+#### 서클 투 서치 · Google 기능
+
+- 하단 영역이나 전원 버튼을 길게 눌러 서클 투 서치를 열 때, 설정 변경 권한이 있으면 Google 음성 연결을 먼저 다시 맺습니다. 태블릿에서 이전 서클 투 서치 화면이 최근 앱에 남아 있어도 다시 열리는 것을 확인했습니다.
+- **‘권한 상태 확인’**에서 Google의 **Speech Recognition & Synthesis** 설치 상태를 확인할 수 있습니다. 현재 실행 방식에서는 **‘지금 방식에서는 필요 없음’**으로 표시합니다.
+
+#### 하단 실행
+
+- **‘길게 누르기 인식 시간’**의 기본값을 **130ms**, 최솟값을 **50ms**로 바꿨습니다. 경고는 **100ms 미만**에서만 표시되며, 이미 저장한 값은 유지됩니다.
+- 연속으로 터치할 때 이전 입력이 새 터치에 겹치는 경우를 줄였습니다. Android가 터치 전달을 취소해도 **‘영역 통과하여 터치’**는 다음 입력부터 계속 동작합니다.
+
+#### 오류 수정
+
+- **Power Bridge** 상태를 조회하지 못하면 기존 설정을 유지합니다. 설치 결과도 상태를 다시 확인한 뒤 안내합니다.
+- 삭제된 앱에 남아 있는 렌더링 배율을 복원할 수 있게 했습니다. 한 앱의 복원에 실패해도 나머지 앱은 계속 처리합니다.
+- 명령 실행 직후 **‘중지’**를 눌러도 같은 프로세스 그룹의 하위 프로세스까지 함께 종료하도록 수정했습니다.
 
 ---
 

@@ -35,6 +35,7 @@
         <package android:name="com.android.launcher" />
         <package android:name="com.heytap.speechassist" />
         <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.tts" />
         <!-- Circle to Search fallback only: the direct call is refused and MiCTS is installed. -->
         <package android:name="com.parallelc.micts" />
         <!-- 두 번 눌러 앱 열기: checks that the Power Bridge holds com.heytap.tas. -->
