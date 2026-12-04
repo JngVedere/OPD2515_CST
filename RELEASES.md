@@ -5,7 +5,7 @@ OpdCTS의 버전별 변경 사항입니다. 최신 버전이 위에 있습니다
 
 | 버전 | 채널 | 날짜 |
 | --- | --- | --- |
-| [v0.5.2-beta2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.2-beta2) | 베타 | 2026-12-04 |
+| [v0.5.0-beta2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta2) | 베타 | 2026-12-04 |
 | [v0.5.0-beta](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta) | 베타 | 2026-12-03 |
 | [v0.4.1-patch3](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.4.1-patch3) | 베타 | 2026-11-26 |
 | [v0.4.1-patch2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.4.1-patch2) | 베타 | 2026-11-23 |
@@ -25,7 +25,7 @@ OpdCTS의 버전별 변경 사항입니다. 최신 버전이 위에 있습니다
 
 ---
 
-## [v0.5.2-beta2 (Beta)](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.2-beta2) · 2026-12-04 · 베타
+## [v0.5.0-beta2 (Beta)](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta2) · 2026-12-04 · 베타
 
 하단 터치 영역을 가로·세로에 맞춰 조절하기 쉽게 바꾸고, 재부팅 후 접근성 복구와 Google 기능 실행을 개선했습니다.
 
