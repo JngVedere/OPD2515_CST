@@ -1,6 +1,7 @@
 package dev.padhelper.fastcts;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -21,6 +22,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.text.Collator;
@@ -29,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * App list screen, laid out like ColorOS 게임 스페이스 → 관리 (search bar, then cards of icon + name + switch; two
@@ -44,7 +47,7 @@ public final class TouchAppsActivity extends Activity {
     static final String EXTRA_PICK = "pick";
     static final int PICK_TARGET = 1, PICK_DOUBLE = 2, PICK_ROTATION = 3;
     /** 길게 눌러 앱 열기 (전원 버튼) and 두 번 눌러 앱 열기 (Power Bridge). */
-    static final int PICK_POWER = 4, PICK_BRIDGE = 5;
+    static final int PICK_POWER = 4, PICK_BRIDGE = 5, PICK_RENDER_SCALE = 6;
     /** Keys of the built-in choices: Circle to Search is the empty component, as MainActivity.cts reads it. */
     private static final String KEY_CTS = "", KEY_NONE = "\u0000none", KEY_ALL = "\u0000all";
     private static final String CTS_LABEL = "서클 투 서치", NONE_LABEL = "아무것도 하지 않기";
@@ -74,6 +77,9 @@ public final class TouchAppsActivity extends Activity {
     /** Rotation mode: package → mode, as saved. */
     private java.util.Map<String, Integer> rotations;
     private static final String[] ROTATION_LABELS = {"기본", "가로", "세로"};
+    private RenderScale.State renderScale;
+    private TextView scaleStatus;
+    private boolean scaleBusy;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -89,7 +95,7 @@ public final class TouchAppsActivity extends Activity {
         } else if (pick == PICK_POWER) current = BarService.target(this, BarService.POWER_TARGET);
         else if (pick == PICK_BRIDGE) current = BarService.target(this, BarService.BRIDGE_TARGET);
         else if (pick == PICK_ROTATION) rotations = BarService.rotationApps(this);
-        else chosen.addAll(BarService.touchApps(this));
+        else if (pick == 0) chosen.addAll(BarService.touchApps(this));
         android.content.res.TypedArray colors = obtainStyledAttributes(new int[]{android.R.attr.textColorSecondary, android.R.attr.textColorPrimary});
         secondary = colors.getColor(0, 0xFF808080);
         primary = colors.getColorStateList(1);
@@ -123,7 +129,8 @@ public final class TouchAppsActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(pick == PICK_TARGET ? "연결할 앱 선택" : pick == PICK_DOUBLE ? "두 번 누르면 열 앱"
             : pick == PICK_POWER ? "길게 누르면 열 기능" : pick == PICK_BRIDGE ? "두 번 누르면 열 기능"
-            : pick == PICK_ROTATION ? "전체화면 화면 회전 설정" : "하단 영역 인식 강제 사용 앱");
+            : pick == PICK_ROTATION ? "전체화면 화면 회전 설정"
+            : pick == PICK_RENDER_SCALE ? "앱별 렌더링 해상도 조절" : "하단 영역 인식 강제 사용 앱");
         title.setTextSize(22); title.setTextColor(primary);
         title.setTypeface(null, Typeface.BOLD);
         title.setPadding(dp(16), 0, 0, 0);
@@ -169,11 +176,22 @@ public final class TouchAppsActivity extends Activity {
             : pick == PICK_POWER ? "전원 버튼을 길게 누르면 열 기능이나 앱을 하나 고릅니다. 잠금 화면에서는 '잠금 화면 호출 가능' Gemini Assistant만 열립니다."
             : pick == PICK_BRIDGE ? "전원 버튼을 두 번 누르면 열 기능이나 앱을 하나 고릅니다. 잠금 화면에서는 '잠금 화면 호출 가능' Gemini Assistant만 열립니다."
             : pick == PICK_ROTATION ? "전체 화면일 때만 적용되며, '다른 앱 위에 표시' 권한이 필요합니다. 앱별 설정이 '모든 앱'보다 우선하며, 기기 로그 권한도 필요합니다."
+            : pick == PICK_RENDER_SCALE ? "배율은 가로·세로 각각에 적용됩니다. 적용 후 해당 앱을 다시 열어주세요. 일부 앱에서는 효과가 다를 수 있습니다."
             : "켠 앱이 화면에 있을 때만 ColorOS 기본 바 대신 하단 터치 영역으로 실행합니다.");
         if (pick == PICK_ROTATION) hint.setText(bold(hint.getText(), "전체 화면", "다른 앱 위에 표시", "기기 로그"));
         hint.setTextSize(14); hint.setTextColor(secondary);
         hint.setPadding(dp(4), dp(12), dp(4), 0);
         root.addView(hint);
+        if (pick == PICK_RENDER_SCALE) {
+            scaleStatus = new TextView(this);
+            scaleStatus.setTextSize(14); scaleStatus.setTextColor(secondary);
+            scaleStatus.setPadding(dp(4), dp(8), dp(4), dp(4));
+            scaleStatus.setOnClickListener(v -> {
+                if (ShizukuSetup.granted()) readRenderScale();
+                else connectRenderScale();
+            });
+            root.addView(scaleStatus);
+        }
 
         ScrollView scroll = new ScrollView(this);
         list = new LinearLayout(this);
@@ -207,6 +225,12 @@ public final class TouchAppsActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (pick == PICK_ROTATION) BarService.refreshConfiguration();
+        if (pick == PICK_RENDER_SCALE) readRenderScale();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && scaleStatus != null && renderScale == null && ShizukuSetup.granted()) readRenderScale();
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -286,6 +310,7 @@ public final class TouchAppsActivity extends Activity {
 
     /** A system app already chosen or set stays listed while system apps are hidden. */
     private boolean kept(App app) {
+        if (pick == PICK_RENDER_SCALE) return RenderScale.managed(this, app.name);
         return pick == 0 ? chosen.contains(app.name) : pick == PICK_ROTATION ? rotations.containsKey(app.name) : isCurrent(app);
     }
 
@@ -293,6 +318,16 @@ public final class TouchAppsActivity extends Activity {
         if (apps.isEmpty()) return;
         list.removeAllViews();
         if (pick == PICK_ROTATION) { renderRotation(); return; }
+        if (pick == PICK_RENDER_SCALE) {
+            List<App> managed = new ArrayList<>(), others = new ArrayList<>();
+            for (App app : apps) if (matches(app)) (kept(app) ? managed : others).add(app);
+            if (managed.isEmpty() && others.isEmpty()) none();
+            else {
+                section("설정한 앱", managed);
+                section(managed.isEmpty() ? "앱" : "다른 앱", others);
+            }
+            return;
+        }
         if (pick != 0) { renderPick(); return; }
         // Chosen apps (as they were when the screen opened or the search changed), then the rest, filtered by the search.
         List<App> on = new ArrayList<>(), off = new ArrayList<>();
@@ -303,6 +338,149 @@ public final class TouchAppsActivity extends Activity {
         if (on.isEmpty() && off.isEmpty()) { none(); return; }
         section("선택한 앱", on);
         section(on.isEmpty() ? "앱" : "다른 앱", off);
+    }
+
+    private void connectRenderScale() {
+        try {
+            if (ShizukuSetup.running()) rikka.shizuku.Shizuku.requestPermission(ShizukuSetup.PERMISSION_REQUEST);
+            else {
+                Intent manager = getPackageManager().getLaunchIntentForPackage(ShizukuSetup.PACKAGE);
+                if (manager != null) startActivity(manager);
+                else android.widget.Toast.makeText(this, "Shizuku를 설치하고 실행해주세요.", android.widget.Toast.LENGTH_LONG).show();
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            android.widget.Toast.makeText(this, "Shizuku에 연결하지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void readRenderScale() {
+        if (scaleBusy) return;
+        if (!ShizukuSetup.granted()) {
+            renderScale = null;
+            scaleStatus.setText("Shizuku 연결 및 권한 필요 ›");
+            render();
+            return;
+        }
+        updateRenderScale(null, RenderScale.DEFAULT, null);
+    }
+
+    private void updateRenderScale(App app, int percent, Consumer<String> complete) {
+        if (scaleBusy) return;
+        scaleBusy = true;
+        scaleStatus.setText(app == null ? "배율을 확인하는 중…" : app.label + " 배율을 적용하는 중…");
+        new Thread(() -> {
+            RenderScale.State state = null;
+            String problem = null;
+            try { state = app == null ? RenderScale.read() : RenderScale.change(this, app.name, percent); }
+            catch (java.io.IOException failure) {
+                problem = failure.getMessage() == null ? "배율을 확인하거나 적용하지 못했습니다." : failure.getMessage();
+            }
+            RenderScale.State result = state;
+            String error = problem;
+            runOnUiThread(() -> {
+                scaleBusy = false;
+                if (isFinishing() || isDestroyed()) return;
+                renderScale = result;
+                scaleStatus.setText(error != null ? error + " · 다시 확인 ›"
+                    : app == null ? "배율을 바꿀 앱을 선택하세요."
+                    : app.label + (percent != RenderScale.DEFAULT ? " 배율 설정 완료 · 앱을 다시 열어주세요"
+                        : result.overrides(app.name).isEmpty() ? " 기본 배율 복원 완료" : " OpdCTS 배율 해제 · 외부 설정 유지"));
+                render();
+                if (complete != null) complete.accept(error);
+            });
+        }, "PadRenderScale").start();
+    }
+
+    private String scaleLabel(App app) {
+        if (renderScale == null) return "확인 필요";
+        int percent = renderScale.percent(app.name);
+        if (percent == 0) return "외부 설정";
+        if (percent == RenderScale.DEFAULT && RenderScale.managed(this, app.name)
+                && !renderScale.overrides(app.name).isEmpty()) return "복원 필요";
+        return percent == RenderScale.DEFAULT ? "기본" : percent + "%";
+    }
+
+    private void scaleDialog(App app) {
+        if (scaleBusy) return;
+        if (!ShizukuSetup.granted()) { connectRenderScale(); return; }
+        if (renderScale == null) { readRenderScale(); return; }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(app.label);
+        var ui = builder.getContext();
+        LinearLayout panel = new LinearLayout(ui);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(8), dp(24), 0);
+        TextView value = new TextView(ui);
+        value.setTextSize(28); value.setTypeface(null, Typeface.BOLD);
+        value.setGravity(Gravity.CENTER);
+        panel.addView(value);
+        SeekBar slider = new SeekBar(ui);
+        slider.setMax(RenderScale.DEFAULT_SLIDER_STEP);
+        slider.setKeyProgressIncrement(1);
+        slider.setContentDescription("렌더링 해상도 배율");
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barParams.topMargin = dp(8); barParams.bottomMargin = dp(12);
+        panel.addView(slider, barParams);
+        TextView note = new TextView(ui);
+        note.setTextSize(14); note.setTextColor(secondary);
+        panel.addView(note);
+
+        AlertDialog dialog = builder.setView(panel).setNegativeButton("닫기", null)
+            .setNeutralButton("기본값 (100%)", null).create();
+        Consumer<Integer> showPercent = percent -> {
+            String label = percent + "%";
+            value.setText(label);
+            slider.setStateDescription(label);
+        };
+        Runnable refresh = () -> {
+            boolean known = renderScale != null;
+            boolean editable = known && RenderScale.editable(this, renderScale, app.name);
+            int percent = known ? renderScale.percent(app.name) : 0;
+            slider.setEnabled(editable);
+            slider.setVisibility(percent == 0 ? View.INVISIBLE : View.VISIBLE);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(known && RenderScale.managed(this, app.name));
+            if (percent != 0) {
+                slider.setProgress(RenderScale.stepForPercent(percent));
+                showPercent.accept(percent);
+            } else {
+                String status = known ? "외부 설정" : "확인 필요";
+                value.setText(status);
+                slider.setStateDescription(status);
+            }
+            note.setText(editable ? "30~90%는 5% 단위로 조절합니다. 기본값은 100%입니다."
+                : "이 앱에는 별도의 시스템 배율 설정이 있습니다.");
+        };
+        Consumer<Integer> apply = percent -> {
+            if (scaleBusy || renderScale == null) return;
+            if (percent == renderScale.percent(app.name)
+                    && (percent != RenderScale.DEFAULT || !RenderScale.managed(this, app.name))) return;
+            slider.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+            note.setText("배율을 적용하는 중…");
+            updateRenderScale(app, percent, error -> {
+                if (!dialog.isShowing()) return;
+                refresh.run();
+                if (error != null) note.setText(error);
+            });
+        };
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            @Override public void onProgressChanged(SeekBar seekBar, int step, boolean fromUser) {
+                if (!fromUser) return;
+                int percent = RenderScale.percentForStep(step);
+                showPercent.accept(percent);
+                if (!dragging) apply.accept(percent);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                dragging = false;
+                apply.accept(RenderScale.percentForStep(seekBar.getProgress()));
+            }
+        });
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> apply.accept(RenderScale.DEFAULT));
+            refresh.run();
+        });
+        dialog.show();
     }
 
     /** Single choice: the current choice, then the built-ins (Circle to Search at the top, user request), then the rest. */
@@ -449,12 +627,13 @@ public final class TouchAppsActivity extends Activity {
         name.setSingleLine(true); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setPadding(dp(16), 0, dp(12), 0);
         cell.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (pick == PICK_ROTATION) {
+        if (pick == PICK_ROTATION || pick == PICK_RENDER_SCALE) {
             TextView value = new TextView(this);
-            value.setText(rotationLabel(app)); value.setTextSize(15); value.setTextColor(secondary);
+            value.setText(pick == PICK_RENDER_SCALE ? scaleLabel(app) : rotationLabel(app));
+            value.setTextSize(15); value.setTextColor(secondary);
             cell.addView(value);
             cell.setContentDescription(app.label);
-            cell.setOnClickListener(v -> rotationDialog(app, value));
+            cell.setOnClickListener(v -> { if (pick == PICK_RENDER_SCALE) scaleDialog(app); else rotationDialog(app, value); });
             return cell;
         }
         CompoundButton mark = pick != 0 ? new RadioButton(this) : new Switch(this);

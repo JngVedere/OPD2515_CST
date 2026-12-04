@@ -35,6 +35,10 @@ final class Alerts {
      */
     static final String ISLAND = "alert_island";
     private static final String CHECKED_AT = "update_checked_at", NOTIFIED_CODE = "update_notified_code";
+    private static final String ACCESSIBILITY_NOTICE = "accessibility_notice_state";
+    private static final long ACCESSIBILITY_GRACE_MS = 3_000;
+    private static final int ACCESSIBILITY_WATCH_JOB = 2, ACCESSIBILITY_UPDATE_JOB = 3;
+    private static final int BOOT_RECOVERY_JOB = 4;
     static final int LOG_MISSING = 2, NEW_VERSION = 3, TEST = 4, BOOT_ACCESS = 5;
     private static final long TEST_MS = 10_000;
     /** Set when an update notification went out; the settings screen shows its update banner once on the next open. */
@@ -71,31 +75,132 @@ final class Alerts {
 
     static void accessibilityMissing(Context context) {
         if (!wanted(context, ACCESSIBILITY)) return;
-        post(context, BOOT_ACCESS, "boot_accessibility", "접근성 연결", "접근성을 다시 연결해주세요",
-            "눌러서 다운로드한 앱 → OpdCTS를 확인해주세요.", wanted(context, ISLAND),
-            new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "접근성 복구", 0);
+        boolean registered = accessibilityRegistered(context);
+        int state = registered ? 2 : 1;
+        if (prefs(context).getInt(ACCESSIBILITY_NOTICE, 0) == state) return;
+        if (post(context, BOOT_ACCESS, "boot_accessibility", "접근성 연결",
+                registered ? "OpdCTS 접근성을 사용할 수 없습니다" : "접근성을 다시 연결해주세요",
+                registered ? "설정은 켜져 있지만 서비스가 연결되지 않았습니다. OpdCTS 접근성을 껐다가 다시 켜주세요."
+                    : "눌러서 다운로드한 앱 → OpdCTS를 확인해주세요.",
+                wanted(context, ISLAND), new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "접근성 복구", 0))
+            prefs(context).edit().putInt(ACCESSIBILITY_NOTICE, state).apply();
+    }
+
+    private static boolean accessibilityRegistered(Context context) {
+        try { return BarService.accessibilityRegistered(context); }
+        catch (RuntimeException unreadable) { return false; }
+    }
+
+    private static boolean watchAccessibility(Context context) {
+        return wanted(context, ACCESSIBILITY) && !BarService.overlayMode(context)
+            && (accessibilityRegistered(context) || (prefs(context).getBoolean(BootRecovery.APPROVED, false)
+                && (BarService.enabled(context) || BarService.logsWanted(context))));
+    }
+
+    private static void checkAccessibilityNow(Context context) {
+        if (BarService.accessibilityBound() || !watchAccessibility(context)) {
+            if (prefs(context).contains(ACCESSIBILITY_NOTICE)) accessibilityRestored(context);
+        } else accessibilityMissing(context);
     }
 
     private static final Handler accessibilityHandler = new Handler(Looper.getMainLooper());
     private static Runnable accessibilityCheck;
 
-    /** Let a brief system rebind finish before announcing a lost connection. Uses application context after unbind. */
-    static void accessibilityDisconnected(Context context) {
-        if (accessibilityCheck != null || !wanted(context, ACCESSIBILITY)) return;
+    /** Let a brief system rebind finish before announcing a lost connection. */
+    static void checkAccessibilitySoon(Context context) {
+        if (!watchAccessibility(context)) {
+            if (accessibilityCheck != null || prefs(context).contains(ACCESSIBILITY_NOTICE)) accessibilityRestored(context);
+            return;
+        }
+        if (accessibilityCheck != null || BarService.accessibilityBound()) return;
         Context app = context.getApplicationContext();
         accessibilityCheck = () -> {
             accessibilityCheck = null;
-            if (!BarService.accessibilityBound() && !BarService.overlayMode(app)
-                    && (BarService.enabled(app) || BarService.logsWanted(app))) accessibilityMissing(app);
+            checkAccessibilityNow(app);
         };
-        accessibilityHandler.postDelayed(accessibilityCheck, 3_000);
+        accessibilityHandler.postDelayed(accessibilityCheck, ACCESSIBILITY_GRACE_MS);
     }
 
     static void accessibilityRestored(Context context) {
         if (accessibilityCheck != null) accessibilityHandler.removeCallbacks(accessibilityCheck);
         accessibilityCheck = null;
+        if (prefs(context).contains(ACCESSIBILITY_NOTICE)) prefs(context).edit().remove(ACCESSIBILITY_NOTICE).apply();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.cancel(BOOT_ACCESS);
+    }
+
+    /** Same-boot fallback if the process disappears during the recovery window. */
+    static boolean scheduleBootRecoveryCheck(Context context, long delay) {
+        try {
+            JobScheduler jobs = context.getSystemService(JobScheduler.class);
+            return jobs != null && jobs.schedule(new JobInfo.Builder(BOOT_RECOVERY_JOB,
+                new ComponentName(context, AccessibilityJob.class)).setMinimumLatency(delay)
+                .setOverrideDeadline(delay + 2000).build()) == JobScheduler.RESULT_SUCCESS;
+        } catch (RuntimeException unavailable) {
+            Log.w("PadAlerts", "boot recovery job unavailable", unavailable);
+            return false;
+        }
+    }
+
+    /** The system can run this check even if the process vanished without an onUnbind callback. */
+    static void scheduleAccessibilityCheck(Context context, boolean updated) {
+        try {
+            if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) return;
+            JobScheduler jobs = context.getSystemService(JobScheduler.class);
+            if (jobs == null) return;
+            if (!watchAccessibility(context)) {
+                jobs.cancel(ACCESSIBILITY_WATCH_JOB);
+                jobs.cancel(ACCESSIBILITY_UPDATE_JOB);
+                return;
+            }
+            ComponentName service = new ComponentName(context, AccessibilityJob.class);
+            if (jobs.getPendingJob(ACCESSIBILITY_WATCH_JOB) == null) {
+                jobs.schedule(new JobInfo.Builder(ACCESSIBILITY_WATCH_JOB, service)
+                    .setPeriodic(JobInfo.getMinPeriodMillis()).setPersisted(true).build());
+            }
+            if (updated) {
+                jobs.schedule(new JobInfo.Builder(ACCESSIBILITY_UPDATE_JOB, service)
+                    .setOverrideDeadline(20_000).build());
+            }
+        } catch (RuntimeException unavailable) {
+            Log.w("PadAlerts", "accessibility job unavailable", unavailable);
+        }
+    }
+
+    public static final class AccessibilityJob extends JobService {
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private final android.util.SparseArray<Runnable> pending = new android.util.SparseArray<>();
+
+        @Override public boolean onStartJob(JobParameters params) {
+            if (params.getJobId() == BOOT_RECOVERY_JOB) {
+                BootRecovery.resume(this);
+                return false;
+            }
+            if (!getSystemService(android.os.UserManager.class).isUserUnlocked()) return false;
+            if (BarService.accessibilityBound() || !watchAccessibility(this)) {
+                checkAccessibilityNow(this);
+                if (!watchAccessibility(this)) scheduleAccessibilityCheck(this, false);
+                return false;
+            }
+            int id = params.getJobId();
+            Runnable check = () -> {
+                pending.remove(id);
+                checkAccessibilityNow(this);
+                jobFinished(params, false);
+            };
+            pending.put(id, check);
+            main.postDelayed(check, ACCESSIBILITY_GRACE_MS);
+            return true;
+        }
+
+        @Override public boolean onStopJob(JobParameters params) {
+            int id = params.getJobId();
+            Runnable check = pending.get(id);
+            if (check != null) main.removeCallbacks(check);
+            pending.remove(id);
+            return false;
+        }
     }
 
     private static final int UPDATE_JOB = 1;
@@ -178,11 +283,13 @@ final class Alerts {
     }
 
     /** chip: the capsule's short text. timeout > 0: the system removes the notice after that many ms. */
-    private static void post(Context context, int id, String channel, String channelName, String title, String text,
+    private static boolean post(Context context, int id, String channel, String channelName, String title, String text,
             boolean island, Intent open, String chip, long timeout) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null || !manager.areNotificationsEnabled()) return;
+        if (manager == null || !manager.areNotificationsEnabled()) return false;
         manager.createNotificationChannel(new NotificationChannel(channel, channelName, NotificationManager.IMPORTANCE_DEFAULT));
+        NotificationChannel activeChannel = manager.getNotificationChannel(channel);
+        if (activeChannel != null && activeChannel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
         PendingIntent tap = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         int icon = context.getResources().getIdentifier("ic_tile_assistant", "drawable", context.getPackageName()); // no R class in this build
         Notification.Builder builder = new Notification.Builder(context, channel)
@@ -194,5 +301,6 @@ final class Alerts {
             .setRequestPromotedOngoing(true).setShortCriticalText(chip);
         if (timeout > 0) builder.setTimeoutAfter(timeout);
         manager.notify(id, builder.build());
+        return true;
     }
 }

@@ -261,12 +261,6 @@ public final class SysOptGuideActivity extends Activity {
 
     /** Back to OpdCTS, whose Shizuku guide re-reads the state when it resumes. */
     private void finishGuide() {
-        // Unreadable state (no Shizuku yet, property hidden): the user's 완료 is taken as done (SetupActivity's step mark).
-        // Read off the main thread (may go through Shizuku); the preference is shared, so the screen can close at once.
-        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        new Thread(() -> {
-            if (ShizukuSetup.systemOptimizationState() == null) prefs.edit().putBoolean(SetupActivity.SYS_OPT_CONFIRMED, true).apply();
-        }, "PadSysOptDone").start();
         SettingsHostActivity.closeAll(this); // the Settings window this guide opened (user request: both windows close)
         finishAndRemoveTask();
         try {

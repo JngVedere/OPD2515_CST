@@ -4,13 +4,16 @@ import android.Manifest;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
- * Scoped rebind of an already selected Google voice interaction service, run before every accepted power
- * long-press request (prepare) and from the explicit repair button; never for the bottom bar or touch area.
+ * Scoped rebind of the selected Google voice interaction service for Gemini, background preparation and manual repair.
  * Observed on OPD2515: the key stays Google but the system binding is disconnected (dumpsys
  * "mBound=true mService=null"); session requests are then accepted while no assistant window appears.
  * Clearing the key briefly and writing back the exact same value rebinds it. No other assistant is
@@ -35,7 +38,9 @@ final class VoiceRepair {
     /** Default settle after the restore (no readiness signal without polling); the user can raise it (TouchArea.SETTLE_KEY). */
     static final long SETTLE_MS = TouchArea.SETTLE;
     private static final String TAG = "PadVoice", GOOGLE = "com.google.android.googlequicksearchbox/";
-    private static final AtomicBoolean RUNNING = new AtomicBoolean();
+    static final long MAX_WAIT_MS = UNBOUND_MS + TouchArea.MAX_SETTLE + 250;
+    private static volatile CompletableFuture<Integer> running;
+    private static volatile long resyncedUntil;
 
     private VoiceRepair() {}
 
@@ -57,7 +62,8 @@ final class VoiceRepair {
         } catch (RuntimeException unavailable) { return false; }
     }
 
-    static boolean busy() { return RUNNING.get(); }
+    static boolean busy() { return running != null; }
+    static long resyncDelay() { return Math.max(0, resyncedUntil - SystemClock.elapsedRealtime()); }
 
     /** The assistant role's mirror (what Settings → 기본 디지털 어시스턴트 앱 shows as selected). */
     static final String ASSISTANT = "assistant";
@@ -70,14 +76,20 @@ final class VoiceRepair {
      * True when voice_interaction_service holds Google afterwards.
      */
     static synchronized boolean resync(Context context) {
+        return resync(context, false);
+    }
+
+    private static synchronized boolean resync(Context context, boolean ownsRebind) {
         try {
             if (googleSelected(Settings.Secure.getString(context.getContentResolver(), KEY))) return true;
-            if (busy() || prefs(context).contains(PENDING) || !writable(context)) return false; // a rebind owns it
+            if ((!ownsRebind && busy()) || prefs(context).contains(PENDING) || !writable(context)) return false;
             String chosen = Settings.Secure.getString(context.getContentResolver(), ASSISTANT);
             if (!googleSelected(chosen)) return false;
             boolean written = Settings.Secure.putString(context.getContentResolver(), KEY, chosen);
             Log.i(TAG, "voice service resynced from the assistant role written=" + written);
-            return written && googleSelected(Settings.Secure.getString(context.getContentResolver(), KEY));
+            if (!written || !chosen.equals(Settings.Secure.getString(context.getContentResolver(), KEY))) return false;
+            resyncedUntil = SystemClock.elapsedRealtime() + RESYNC_SETTLE_MS;
+            return true;
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "voice service resync unavailable: " + unavailable.getClass().getSimpleName());
             return false;
@@ -85,20 +97,10 @@ final class VoiceRepair {
     }
 
     /**
-     * Blocking (sleeps UNBOUND_MS); call off the main thread. Concurrent requests are dropped, not queued.
-     * True only if the exact original is back in place after a rebind.
+     * Manual repair and warm-up, off the main thread. A foreground request can join this work.
      */
     static boolean run(Context context) {
-        if (!RUNNING.compareAndSet(false, true)) return false;
-        try {
-            if (!begin(context)) return false;
-            boolean restored = false;
-            try { Thread.sleep(UNBOUND_MS); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
-            finally { restored = finish(context); }
-            Log.i(TAG, "rebind restored=" + restored);
-            return restored;
-        } finally { RUNNING.set(false); }
+        return execute(context, false) == REBOUND;
     }
 
     /** prepare() outcomes for diagnostics; only positive values let the request go on to Gemini. */
@@ -111,40 +113,73 @@ final class VoiceRepair {
             case REBOUND: return "Google 재연결 완료 (원래 값 복원)";
             case NO_WSS: return "Google 재연결 생략 (보안 설정 쓰기 권한 없음)";
             case NOT_GOOGLE: return "Google 재연결 생략 (Google 음성 서비스 미선택)";
-            case BUSY: return "Google 재연결 중복 (다른 재연결 진행 중)";
+            case BUSY: return "Google 재연결 대기 시간 초과";
             case RESTORE_PENDING: return "이전 재연결의 원래 값 복원 미완료";
-            case NOT_RESTORED: return "Google 재연결 실패 (원래 값 복원 미확인 또는 다른 재연결과 겹침)";
+            case NOT_RESTORED: return "Google 재연결 실패 (원래 값 복원 미확인)";
             case INTERRUPTED: return "Google 재연결 대기 중단";
             default: return "Google 재연결 오류";
         }
     }
 
     /**
-     * Power long press, worker thread only: rebinds the selected Google service, then waits settle() (default SETTLE_MS) for the
-     * system to bind it again. Positive = the request may go on to Gemini: REBOUND with the exact original restored,
-     * or nothing to rebind (NO_WSS / NOT_GOOGLE; the launch itself then decides). Negative = the original
-     * is not confirmed back (journal kept for recover()) or another rebind is running.
+     * Gemini launch, off the main thread. Reuse any in-flight work through its full settle interval.
      */
     static int prepare(Context context) {
-        if (busy()) return BUSY; // Another rebind owns the selection right now.
-        if (!finish(context)) return RESTORE_PENDING; // An earlier failed restore must put the exact original back first; fail closed.
-        boolean drifted;
-        try { drifted = !googleSelected(Settings.Secure.getString(context.getContentResolver(), KEY)); }
-        catch (RuntimeException unreadable) { drifted = false; }
-        if (drifted && resync(context)) { // A fresh bind stands in for the rebind; Google starts cold, so wait longer.
-            try { Thread.sleep(RESYNC_SETTLE_MS); return REBOUND; }
+        return execute(context, true);
+    }
+
+    private static int execute(Context context, boolean launch) {
+        CompletableFuture<Integer> active;
+        synchronized (VoiceRepair.class) {
+            active = running;
+            if (active == null) running = new CompletableFuture<>();
+        }
+        if (active != null) {
+            if (!launch) return BUSY;
+            try { return active.get(MAX_WAIT_MS, TimeUnit.MILLISECONDS); }
+            catch (TimeoutException expired) { return BUSY; }
+            catch (ExecutionException failed) { return ERROR; }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return INTERRUPTED; }
         }
+        int result = ERROR;
+        try {
+            result = prepareOwned(context, launch);
+            return result;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            result = INTERRUPTED;
+            return result;
+        } finally {
+            synchronized (VoiceRepair.class) {
+                running.complete(result);
+                running = null;
+            }
+        }
+    }
+
+    private static int prepareOwned(Context context, boolean launch) throws InterruptedException {
+        if (!finish(context)) return RESTORE_PENDING;
+        if (launch) resync(context, true);
         if (!activationWanted(context, true)) return writable(context) ? NOT_GOOGLE : NO_WSS;
-        if (!run(context)) return NOT_RESTORED;
-        try { Thread.sleep(settle(context)); return REBOUND; }
-        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return INTERRUPTED; }
+        long delay = resyncDelay();
+        if (delay > 0) {
+            Thread.sleep(delay);
+            return REBOUND;
+        }
+        if (!begin(context)) return NOT_RESTORED;
+        boolean restored;
+        try { Thread.sleep(UNBOUND_MS); }
+        finally { restored = finish(context); }
+        Log.i(TAG, "rebind restored=" + restored);
+        if (!restored) return NOT_RESTORED;
+        Thread.sleep(settle(context));
+        return REBOUND;
     }
 
     static int settle(Context context) { return TouchArea.settle(prefs(context).getInt(TouchArea.SETTLE_KEY, TouchArea.SETTLE)); }
 
     /** Service start: completes a repair interrupted by process death. Never runs beside an active repair. */
-    static boolean recover(Context context) { return busy() || finish(context); }
+    static synchronized boolean recover(Context context) { return busy() || finish(context); }
 
     /** Journals, then clears the selected Google service. False means the selection is (again) unchanged or journaled for recover(). */
     static synchronized boolean begin(Context context) {
@@ -181,7 +216,8 @@ final class VoiceRepair {
                 Log.i(TAG, "rebind: another service filled the gap; restoring the role's Google service");
                 cleared = true;
             }
-            if (cleared && (!writable(context) || !Settings.Secure.putString(context.getContentResolver(), KEY, original))) return false;
+            if (cleared && (!writable(context) || !Settings.Secure.putString(context.getContentResolver(), KEY, original)
+                    || !original.equals(Settings.Secure.getString(context.getContentResolver(), KEY)))) return false;
             if (!prefs(context).edit().remove(PENDING).commit()) return false;
             return cleared || original.equals(current);
         } catch (RuntimeException unavailable) {

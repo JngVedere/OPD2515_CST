@@ -14,6 +14,10 @@
          화면 회전 강제 적용: the 1x1 rotation window must sit below the status bar to see full screen. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- User-enabled quick settings tile: global screen hold, only while its foreground service is running. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Development permission granted once over ADB; each new log session still needs Android's own confirmation. -->
     <uses-permission android:name="android.permission.READ_LOGS" />
     <!-- Settings-screen update check only (AppUpdate: the button, or once per open if left on): GitHub release metadata/APK download and Android's install confirmation. -->
@@ -53,6 +57,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
         <receiver android:name=".AppUpdate$Result" android:exported="false" />
@@ -99,8 +104,10 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".SetupActivity" android:exported="true"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:taskAffinity=""
             android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
@@ -128,6 +135,17 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <service android:name=".KeepAwakeService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled quick settings tile that keeps the display awake across apps until explicitly disabled." />
+        </service>
+        <service android:name=".KeepAwakeTile" android:exported="true"
+            android:label="켜진채 유지" android:icon="@drawable/ic_tile_keep_awake"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service android:name=".DimTile" android:exported="true"
             android:label="딥 다크 모드" android:icon="@drawable/ic_tile_dim"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
@@ -144,6 +162,8 @@
         </service>
         <!-- Optional update alert: the 24 h check, run only by the system job scheduler while that alert is on. -->
         <service android:name=".Alerts$UpdateJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".Alerts$AccessibilityJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- Experimental Shizuku setup (Shizuku-API 13.1.5): the Shizuku server hands its binder to this provider; the
              permission keeps normal apps out (Shizuku's documented declaration). -->

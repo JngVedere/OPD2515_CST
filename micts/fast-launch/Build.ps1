@@ -101,11 +101,13 @@ if ($launchable.Count -gt 0 -or
     throw 'The only launcher entry must be the app drawer alias, shown by default.'
 }
 # READ_LOGS is granted once over ADB; INTERNET/REQUEST_INSTALL_PACKAGES serve only the update check (AppUpdate);
-# POST_NOTIFICATIONS only the optional alerts (Alerts, off by default).
-# SYSTEM_ALERT_WINDOW only for the experimental overlay mode (off by default) and the forced-rotation window. No foreground-service permission.
+# POST_NOTIFICATIONS for optional alerts and the user-enabled keep-awake tile's foreground notification.
+# SYSTEM_ALERT_WINDOW only for the experimental overlay mode (off by default) and the forced-rotation window.
+# WAKE_LOCK / FOREGROUND_SERVICE / FOREGROUND_SERVICE_SPECIAL_USE only for the user-enabled keep-awake tile.
 # QUERY_ALL_PACKAGES / ColorOS GET_INSTALLED_APPS only for the app list screen (all installed apps).
 $allowed = @('android.permission.RECEIVE_BOOT_COMPLETED','android.permission.QUERY_ALL_PACKAGES','com.android.permission.GET_INSTALLED_APPS','android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS','moe.shizuku.manager.permission.API_V23','android.permission.WRITE_SECURE_SETTINGS','android.permission.READ_LOGS',
-    'android.permission.INTERNET','android.permission.REQUEST_INSTALL_PACKAGES','android.permission.POST_NOTIFICATIONS','android.permission.POST_PROMOTED_NOTIFICATIONS','android.permission.SYSTEM_ALERT_WINDOW','oplus.permission.settings.LAUNCH_FOR_EXPORT')
+    'android.permission.INTERNET','android.permission.REQUEST_INSTALL_PACKAGES','android.permission.POST_NOTIFICATIONS','android.permission.POST_PROMOTED_NOTIFICATIONS','android.permission.SYSTEM_ALERT_WINDOW','oplus.permission.settings.LAUNCH_FOR_EXPORT',
+    'android.permission.WAKE_LOCK','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SPECIAL_USE')
 foreach ($line in $metadata) {
     if ($line -match "^uses-permission(?:-sdk-\d+)?: name='([^']+)'") {
         if ($Matches[1] -notin $allowed) { throw "Unexpected permission: $($Matches[1])" }

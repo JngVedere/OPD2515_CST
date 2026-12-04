@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.WindowManager;
 import android.widget.Toast;
+import java.util.function.BooleanSupplier;
 
 /**
  * Opens the linked target. Circle to Search: the direct system call (CtsSession); only if that is refused and MiCTS is
@@ -124,11 +125,14 @@ public final class MainActivity extends Activity {
             }
         }
         boolean direct = !drawer && !intent.getBooleanExtra(DIRECT_TRIED, false);
-        if (source != TILE_SEARCH && source != TILE_ASSISTANT) { openCts(direct); return; }
+        if (source != TILE_SEARCH && source != TILE_ASSISTANT) {
+            openCts(direct, () -> forceCts || (BarService.pathwayEnabled(this, pref) && selected.equals(BarService.target(this, pref))));
+            return;
+        }
         // Tiles: wait until the collapsing shade has handed the focus to this (transparent) window. Otherwise Circle to
         // Search captures the shade, and a Gemini window shown during the collapse is dismissed. The timeout is a backstop.
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-        afterShade = source == TILE_SEARCH ? () -> openCts(true) : () -> { afterShade = null; BarService.tileAssistant(this); finish(); };
+        afterShade = source == TILE_SEARCH ? () -> openCts(true, () -> true) : () -> { afterShade = null; BarService.tileAssistant(this); finish(); };
         handler.postDelayed(afterShade, SHADE_TIMEOUT);
     }
 
@@ -144,14 +148,29 @@ public final class MainActivity extends Activity {
         pending.run();
     }
 
-    private void openCts(boolean direct) {
+    private void openCts(boolean direct, BooleanSupplier stillWanted) {
         afterShade = null;
-        if (direct && CtsSession.open(this)) {
-            record(StatusPolicy.ACCEPTED, CTS_ACCEPTED);
+        if (!direct) { fallbackCts(); return; }
+        BooleanSupplier current = () -> !isFinishing() && !isDestroyed() && stillWanted.getAsBoolean();
+        CtsSession.afterPreparation(this, handler, current, prepared -> {
+            if (!current.getAsBoolean() || !CtsSession.screenAllows(this)) {
+                record(StatusPolicy.CANCELLED, "화면 또는 실행 대상이 변경돼 실행 취소");
+            } else if (!prepared) {
+                record(StatusPolicy.FAILED, "Google 음성 서비스 준비 시간 초과");
+                CtsSession.showUnavailable(this);
+            } else if (CtsSession.open(this)) {
+                record(StatusPolicy.ACCEPTED, CTS_ACCEPTED);
+            } else { fallbackCts(); return; }
+            finish();
+        });
+    }
+
+    private void fallbackCts() {
+        if (!CtsSession.screenAllows(this)) {
+            record(StatusPolicy.CANCELLED, "잠금 상태에서는 서클 투 서치 실행 취소");
             finish();
             return;
         }
-        // Fallback: the direct call was refused (Google not selected, screen locked, or the hidden call unavailable).
         if (!micTsInstalled()) {
             record(StatusPolicy.FAILED, "서클 투 서치를 열 수 없음 · Google 앱이 기본 디지털 어시스턴트인지 확인");
             Toast.makeText(this, "서클 투 서치를 열지 못했습니다.\n기본 디지털 어시스턴트가\nGoogle인지 확인해주세요.", Toast.LENGTH_LONG).show();

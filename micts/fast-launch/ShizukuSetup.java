@@ -24,6 +24,26 @@ final class ShizukuSetup {
 
     private ShizukuSetup() {}
 
+    /** Dedicated process group: stop can also end a foreground pipeline, without touching other shell sessions. */
+    static Process startShell(String command) throws Exception {
+        if (!granted()) throw new SecurityException("Shizuku 연결과 권한이 필요합니다.");
+        return newProcess(new String[]{"setsid", "sh", "-c",
+            "printf '%s\\n' \"$$\"; exec sh -c \"$1\" 2>&1", "opdcts-shell", command});
+    }
+
+    static void stopShell(Process process, int group) {
+        if (group > 1 && granted()) try {
+            Process kill = newProcess(new String[]{"kill", "-KILL", "--", "-" + group});
+            if (kill instanceof rikka.shizuku.ShizukuRemoteProcess remote)
+                remote.waitForTimeout(2, java.util.concurrent.TimeUnit.SECONDS);
+            kill.destroy();
+        } catch (Exception | LinkageError unavailable) { /* The direct process is still ended below. */ }
+        try { process.destroy(); } catch (RuntimeException | LinkageError unavailable) { }
+        try { process.getOutputStream().close(); } catch (Exception | LinkageError unavailable) { }
+        try { process.getInputStream().close(); } catch (Exception | LinkageError unavailable) { }
+        try { process.getErrorStream().close(); } catch (Exception | LinkageError unavailable) { }
+    }
+
     static boolean adbEnabled(Context context) {
         try { return Settings.Global.getInt(context.getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1; }
         catch (RuntimeException unreadable) { return false; }
@@ -46,21 +66,48 @@ final class ShizukuSetup {
         catch (RuntimeException | LinkageError unavailable) { return false; }
     }
 
+    /** Open only this app's overlay switch through shell; the user still grants the permission on that screen. */
+    static boolean openOverlayPermission() {
+        if (!granted()) return false;
+        Process process = null;
+        try {
+            process = newProcess(new String[]{"am", "start", "--user", String.valueOf(android.os.Process.myUid() / 100_000),
+                "-W", "-a", "android.settings.MANAGE_APP_OVERLAY_PERMISSION", "-d", "package:" + PKG,
+                "-p", "com.android.settings"});
+            if (!(process instanceof rikka.shizuku.ShizukuRemoteProcess remote)
+                    || !remote.waitForTimeout(4, java.util.concurrent.TimeUnit.SECONDS)) return false;
+            try (InputStream stream = process.getInputStream()) {
+                return process.exitValue() == 0 && read(stream).contains("Status: ok");
+            }
+        } catch (Exception | LinkageError unavailable) {
+            android.util.Log.w("PadOverlaySettings", "Direct overlay permission page unavailable", unavailable);
+            return false;
+        }
+        finally {
+            if (process != null) try { process.destroy(); } catch (RuntimeException | LinkageError unavailable) { }
+        }
+    }
+
     private static final String INTERCEPT_PROP = "persist.sys.permission.enable";
 
     /**
      * ColorOS 'Disable system optimization' is on (OplusPermissionInterceptPolicy writes this property: false = no
-     * interception). Read through Shizuku's shell when connected, else directly (may be refused to apps).
+     * interception). Read directly first: switching it off can block Shizuku even while its binder and grant remain.
      */
     static boolean systemOptimizationDisabled() { return Boolean.TRUE.equals(systemOptimizationState()); }
 
     /** true = 'Disable system optimization' on, false = off, null = unreadable (no Shizuku and the property hidden). */
     static Boolean systemOptimizationState() {
-        String value;
-        if (granted()) value = output("getprop " + INTERCEPT_PROP);
-        else try {
+        String value = "";
+        try {
             value = String.valueOf(Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, INTERCEPT_PROP));
-        } catch (ReflectiveOperationException | RuntimeException unreadable) { value = ""; }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unreadable) { }
+        Boolean direct = optimizationState(value);
+        if (direct != null || !granted()) return direct;
+        return optimizationState(output("getprop " + INTERCEPT_PROP));
+    }
+
+    private static Boolean optimizationState(String value) {
         return "false".equals(value) ? Boolean.TRUE : "true".equals(value) ? Boolean.FALSE : null;
     }
 
@@ -72,6 +119,24 @@ final class ShizukuSetup {
             process.waitFor();
             return text;
         } catch (Exception | LinkageError unavailable) { return ""; }
+    }
+
+    /** Fixed-argument system commands; callers can distinguish a failed read from an empty result. */
+    static String checkedOutput(String... command) throws IOException {
+        if (!granted()) throw new IOException("Shizuku 연결과 권한이 필요합니다.");
+        Process process = null;
+        try {
+            process = newProcess(command);
+            String result;
+            try (InputStream stream = process.getInputStream()) { result = read(stream).trim(); }
+            if (process.waitFor() != 0) throw new IOException("시스템 명령을 실행하지 못했습니다.");
+            return result;
+        } catch (IOException failure) { throw failure; }
+        catch (Exception | LinkageError unavailable) {
+            throw new IOException("Shizuku 명령 실행 상태를 확인하지 못했습니다.", unavailable);
+        } finally {
+            if (process != null) try { process.destroy(); } catch (RuntimeException | LinkageError ignored) { }
+        }
     }
 
     /** One setup stage: a label for the progress line and its shell lines (run in order, failures collected). */

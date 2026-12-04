@@ -43,8 +43,13 @@ public final class DrawerActivity extends Activity {
         } else if (action == ASSISTANT) {
             BarService.tileAssistant(app);
         } else {
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (!CtsSession.open(app)) fallback(app);
+            Handler handler = new Handler(Looper.getMainLooper());
+            handler.postDelayed(() -> {
+                CtsSession.afterPreparation(app, handler, () -> action(app) == CTS, prepared -> {
+                    if (action(app) != CTS || !CtsSession.screenAllows(app)) return;
+                    if (!prepared) CtsSession.showUnavailable(app);
+                    else if (!CtsSession.open(app)) fallback(app);
+                });
             }, LAUNCHER_SETTLE_MS);
         }
         finish(); // NoDisplay: must finish before onResume

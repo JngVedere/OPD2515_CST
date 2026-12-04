@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.*;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -38,6 +39,15 @@ public final class BarService extends AccessibilityService {
     private View target;
     private float downX, downY;
     private boolean moved, holdFired;
+    private boolean pressActive, replayingTap;
+    private SwipeTrace touchTrace;
+    /** A refused/cancelled replay is shown as unavailable until the user retries or accessibility reconnects. */
+    private String tapReplayFailure;
+    private long tapReplayId;
+    private Runnable replayDispatch;
+    private ViewTreeObserver replayLayout;
+    private ViewTreeObserver.OnPreDrawListener replayPreDraw;
+    private boolean replaySent;
     /** Hold time of the current press: read once at ACTION_DOWN, so the timer and the release check agree. */
     private long pressHold = TouchArea.HOLD;
     private int attachAttempts;
@@ -61,13 +71,12 @@ public final class BarService extends AccessibilityService {
      * request that a kill follows within CTS_KILL_WINDOW is sent once more after KILL_SETTLE; and the warm-up rebind
      * waits until CTS_GUARD after a request instead of cutting the session that just opened (main thread only).
      */
-    private static final long KILL_SETTLE = 400, CTS_KILL_WINDOW = 1000, CTS_GUARD = 1500, BUSY_RETRY = 120;
-    /** Power press waiting for a running rebind: at most this many BUSY_RETRY waits (~1 s, inside POWER_LAUNCH_AGE). */
-    private static final int POWER_BUSY_WAITS = 8;
+    private static final long KILL_SETTLE = 400, CTS_KILL_WINDOW = 1000, CTS_GUARD = 1500;
     private long googleKilledAt = Long.MIN_VALUE / 2, ctsAt = Long.MIN_VALUE / 2;
     private boolean ctsRetryArmed;
     /** The target preference of the Circle to Search request that may be retried after a Google kill. */
     private String ctsPref = MainActivity.TARGET_COMPONENT;
+    private String ctsTarget;
     private String ctsRecord;
     private long ctsAttempt;
     /** Newest attempt per pathway only (StatusPolicy records); main thread only. */
@@ -147,6 +156,32 @@ public final class BarService extends AccessibilityService {
     /** 도구 → 호환성 개선: 하단 영역 인식 also acts on the system's bar long press seen in the device log (barGesture). */
     static final String TOUCH_BAR_LOG = "touch_bar_log";
     static boolean touchBarLog(Context context) { return prefs(context).getBoolean(TOUCH_BAR_LOG, false); }
+    /** Single-finger taps/swipes replay after release; disabled in the app-overlay mode. */
+    static final String TOUCH_TAP_REPLAY = "touch_tap_replay";
+    static boolean tapReplay(Context context) { return prefs(context).getBoolean(TOUCH_TAP_REPLAY, true); }
+    static void setTapReplay(Context context, boolean wanted) {
+        prefs(context).edit().putBoolean(TOUCH_TAP_REPLAY, wanted).apply();
+        if (instance != null) instance.tapReplayFailure = null;
+        refreshConfiguration();
+    }
+    /** One readiness check for both the switch and injection; a saved preference alone never means it is running. */
+    static String tapReplayProblem(Context context) {
+        if (overlayMode(context)) return "'접근성 없이 실행'을 끈 뒤 접근성을 켜주세요.";
+        try {
+            if (!accessibilityRegistered(context)) return "접근성 권한이 필요합니다.";
+            BarService service = instance;
+            if (service == null || !service.bound) return "접근성 연결을 기다리고 있습니다.";
+            AccessibilityServiceInfo info = service.getServiceInfo();
+            if (info == null || (info.getCapabilities() & AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) == 0)
+                return "터치 전달 권한을 적용하려면 접근성을 껐다 다시 켜주세요.";
+            if (!enabled(context)) return "하단 실행의 '길게 눌러 앱 열기'를 켜주세요.";
+            if (service.nativeNow()) return "하단 영역 인식 방식에서 사용할 수 있습니다.";
+            if (!service.unlockedScreen()) return "화면 잠금이 해제된 뒤 사용할 수 있습니다.";
+            if (service.target == null || !service.target.isAttachedToWindow()) return "터치 영역을 준비하고 있습니다.";
+            return service.tapReplayFailure;
+        } catch (RuntimeException unavailable) { return "접근성 연결 상태를 확인하지 못했습니다. 다시 시도해주세요."; }
+    }
+    static boolean tapReplayActive(Context context) { return tapReplay(context) && tapReplayProblem(context) == null; }
     /** Main thread: a selected app is in front, so the touch area stands in for the ColorOS bar. */
     private boolean touchApp;
     /** The bar is read from the log right now (ColorOS-bar mode and no selected app in front). */
@@ -411,7 +446,179 @@ public final class BarService extends AccessibilityService {
         p.setFitInsetsTypes(0);
         p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         p.setTitle("PadBarTouchTarget");
+        if (replayingTap) {
+            p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            p.alpha = 0;
+        }
         return p;
+    }
+
+    private final Runnable tapReplayTimeout = () -> failTapReplay(tapReplayId);
+
+    private void failTapReplay(long request) {
+        if (request != tapReplayId || !replayingTap) return;
+        tapReplayFailure = "터치 전달에 실패했습니다. 스위치를 눌러 다시 시도해주세요.";
+        finishTapReplay(request);
+        sendBroadcast(new Intent(STATE_CHANGED).setPackage(getPackageName()));
+        android.widget.Toast.makeText(this, "영역 터치 전달에 실패했습니다. 설정에서 다시 켜주세요.",
+            android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void finishTapReplay(long request) {
+        if (request != tapReplayId || !replayingTap) return;
+        replayingTap = false;
+        tapReplayId++;
+        clearReplayDispatch();
+        handler.removeCallbacks(tapReplayTimeout);
+        refreshArea();
+    }
+
+    private void cancelTapReplay() {
+        pressActive = false;
+        if (touchTrace != null) touchTrace.clear();
+        finishTapReplay(tapReplayId);
+    }
+
+    private void replayTouch(boolean swipe, long duration) {
+        if (!tapReplayActive(this) || replayingTap) return;
+        GestureDescription[] gestures;
+        try { gestures = buildReplay(swipe); }
+        catch (RuntimeException invalid) {
+            Log.w("PadBar", "Could not prepare touch replay", invalid);
+            return;
+        }
+        replayingTap = true;
+        long request = ++tapReplayId;
+        try { windows.updateViewLayout(target, areaParams()); }
+        catch (RuntimeException unavailable) { failTapReplay(request); return; }
+        queueReplay(request, swipe, () -> {
+            if (!tapReplayActive(this)) { finishTapReplay(request); return; }
+            try {
+                GestureResultCallback callback = new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription description) {
+                        if (description == gestures[gestures.length - 1]) finishTapReplay(request);
+                    }
+                    @Override public void onCancelled(GestureDescription description) {
+                        // A fresh touch can interrupt a swipe without making the feature unavailable.
+                        if (swipe) finishTapReplay(request); else failTapReplay(request);
+                    }
+                };
+                // Queue the continuations together so the system can schedule adjoining timestamps.
+                for (GestureDescription gesture : gestures) {
+                    if (!dispatchGesture(gesture, callback, handler)) {
+                        failTapReplay(request);
+                        break;
+                    }
+                }
+            } catch (RuntimeException unavailable) {
+                Log.w("PadBar", "touch gesture replay unavailable", unavailable);
+                failTapReplay(request);
+            }
+        });
+        handler.postDelayed(tapReplayTimeout, duration + 1000);
+    }
+
+    private GestureDescription[] buildReplay(boolean swipe) {
+        int display = target.getDisplay().getDisplayId();
+        if (!swipe || touchTrace.size() < 2) {
+            android.graphics.Path tap = new android.graphics.Path();
+            tap.moveTo(downX, downY);
+            return new GestureDescription[]{new GestureDescription.Builder().setDisplayId(display)
+                .addStroke(new GestureDescription.StrokeDescription(tap, 0, 1)).build()};
+        }
+        int[] ends = touchTrace.segmentEnds();
+        GestureDescription[] gestures = new GestureDescription[ends.length];
+        GestureDescription.StrokeDescription stroke = null;
+        int start = 0;
+        for (int segment = 0; segment < ends.length; segment++) {
+            int end = ends[segment];
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(touchTrace.x(start), touchTrace.y(start));
+            for (int point = start + 1; point <= end; point++) {
+                if (touchTrace.x(point) != touchTrace.x(point - 1) || touchTrace.y(point) != touchTrace.y(point - 1))
+                    path.lineTo(touchTrace.x(point), touchTrace.y(point));
+            }
+            int time = touchTrace.playbackDuration(start, end);
+            boolean continues = segment + 1 < ends.length;
+            stroke = stroke == null ? new GestureDescription.StrokeDescription(path, 0, time, continues)
+                : stroke.continueStroke(path, 0, time, continues);
+            gestures[segment] = new GestureDescription.Builder().setDisplayId(display).addStroke(stroke).build();
+            start = end;
+        }
+        return gestures;
+    }
+
+    private void queueReplay(long request, boolean swipe, Runnable inject) {
+        replaySent = false;
+        long scheduled = SystemClock.uptimeMillis();
+        replayDispatch = () -> {
+            if (request != tapReplayId || !replayingTap || replaySent) return;
+            replaySent = true;
+            clearReplayDispatch();
+            inject.run();
+        };
+        handler.postDelayed(replayDispatch, 50);
+        // A 1 ms tap has no later input samples and can vanish if the window transaction is still pending.
+        if (!swipe) return;
+        // Pre-draw follows window relayout. Leave another 16 ms for input registration and never inject
+        // before 32 ms. If relayout is late or produces no pre-draw, keep the proven 50 ms path.
+        ViewTreeObserver observer = target.getViewTreeObserver();
+        if (!observer.isAlive()) return;
+        Runnable dispatch = replayDispatch;
+        replayLayout = observer;
+        replayPreDraw = () -> {
+            if (replayDispatch != dispatch) return true;
+            clearReplayPreDraw();
+            long now = SystemClock.uptimeMillis();
+            long ready = Math.max(scheduled + 32, now + 16);
+            if (ready < scheduled + 50) {
+                handler.removeCallbacks(dispatch);
+                handler.postAtTime(dispatch, ready);
+            }
+            return true;
+        };
+        observer.addOnPreDrawListener(replayPreDraw);
+    }
+
+    private void clearReplayDispatch() {
+        if (replayDispatch != null) handler.removeCallbacks(replayDispatch);
+        replayDispatch = null;
+        clearReplayPreDraw();
+    }
+
+    private void clearReplayPreDraw() {
+        if (replayLayout != null && replayLayout.isAlive() && replayPreDraw != null)
+            replayLayout.removeOnPreDrawListener(replayPreDraw);
+        replayLayout = null;
+        replayPreDraw = null;
+    }
+
+    @Override protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter out, String[] args) {
+        super.dump(fd, out, args);
+        out.println("Touch replay: wanted=" + tapReplay(this) + " ready=" + tapReplayActive(this)
+            + " problem=" + tapReplayProblem(this));
+        out.println("Touch replay: active=" + pressActive + " moving=" + moved + " holdFired=" + holdFired
+            + " replaying=" + replayingTap + " sent=" + replaySent + " points=" + (touchTrace == null ? 0 : touchTrace.size()));
+    }
+
+    private void trackTouch(MotionEvent event, int slop) {
+        float offsetX = event.getRawX() - event.getX(), offsetY = event.getRawY() - event.getY();
+        int historySize = event.getHistorySize();
+        for (int i = 0; i <= historySize; i++) {
+            boolean current = i == historySize;
+            float x = current ? event.getRawX() : event.getHistoricalX(i) + offsetX;
+            float y = current ? event.getRawY() : event.getHistoricalY(i) + offsetY;
+            float dx = x - downX, dy = y - downY;
+            if (!moved && dx * dx + dy * dy > (float) slop * slop) {
+                moved = true;
+                handler.removeCallbacks(longPress);
+            }
+            if (touchTrace != null && touchTrace.size() != 0) {
+                long time = current ? event.getEventTime() : event.getHistoricalEventTime(i);
+                if (!touchTrace.add(x, y, time - pressDown)) touchTrace.clear();
+            }
+            if (moved && (touchTrace == null || touchTrace.size() == 0)) break;
+        }
     }
 
     static void showPreview(boolean visible) {
@@ -422,9 +629,11 @@ public final class BarService extends AccessibilityService {
     private void updateAppearance() {
         if (target == null) return;
         if (preview) {
+            android.graphics.Rect bounds = windows.getMaximumWindowMetrics().getBounds();
+            boolean landscape = bounds.width() > bounds.height();
             GradientDrawable area = new GradientDrawable();
-            area.setColor(0x663B82F6);
-            area.setStroke(dp(2), 0xFF2563EB);
+            area.setColor(landscape ? 0x66F59E0B : 0x663B82F6);
+            area.setStroke(dp(2), TouchArea.previewColor(landscape));
             area.setCornerRadius(dp(8));
             target.setBackground(area);
         } else target.setBackground(null);
@@ -458,6 +667,7 @@ public final class BarService extends AccessibilityService {
     private final Runnable longPress = () -> {
         if (holdFired || moved || target == null || nativeNow()) return;
         holdFired = true;
+        if (touchTrace != null) touchTrace.clear();
         if (logFiredUptime >= pressDown) {
             Log.i("PadBar", "touch area skipped: bar log fired during this press");
             return;
@@ -552,14 +762,12 @@ public final class BarService extends AccessibilityService {
         // Every accepted press rebinds the selected Google service first (it can go unresponsive after long idle).
         powerPending = true;
         long request = ++powerRequest, since = SystemClock.elapsedRealtime();
-        googleTouchedAt = since; // this press rebinds Google: no idle warm-up needed soon after
         powerAttempt = attemptBegin(this, LAST_POWER, StatusPolicy.PENDING, POWER_INPUT, "입력 인식 · Google 음성 연결 다시 시작 중");
         Context app = getApplicationContext();
         Log.i("PadPower", "power dispatch -> rebind request=" + request);
         try {
             new Thread(() -> {
                 int rebind;
-                waitForRunningRebind();
                 try { rebind = VoiceRepair.prepare(app); }
                 catch (RuntimeException unexpected) { rebind = VoiceRepair.ERROR; }
                 int result = rebind;
@@ -573,20 +781,10 @@ public final class BarService extends AccessibilityService {
         }
     }
 
-    /**
-     * Worker thread. A warm-up rebind may be running (short: VoiceRepair.UNBOUND_MS); the press waits for it instead of
-     * failing with BUSY (review: the idle warm-up at screen on made that likely right after waking the tablet).
-     */
-    private static void waitForRunningRebind() {
-        for (int waits = 0; VoiceRepair.busy() && waits < POWER_BUSY_WAITS; waits++) {
-            try { Thread.sleep(BUSY_RETRY); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
-        }
-    }
-
     /** Runs after the exact selection is restored and settled; drops the request if anything changed meanwhile. */
     private void finishPower(long request, long since, int rebind, boolean lockedSnapshot) {
         powerPending = false;
+        if (rebind == VoiceRepair.REBOUND) googleTouchedAt = SystemClock.elapsedRealtime();
         long age = SystemClock.elapsedRealtime() - since;
         String rebound = VoiceRepair.describe(rebind);
         boolean lockedAllowed = lockedSnapshot && powerLockedAssist(this);
@@ -665,10 +863,7 @@ public final class BarService extends AccessibilityService {
      * Circle to Search target: the direct system call from this running service (no activity hop). Any other target, or a
      * refused direct call (MiCTS fallback), goes through MainActivity.
      */
-    private void launchTarget(String record, long attempt, String pref) { launchTarget(record, attempt, pref, 0); }
-
-    /** waits: how often this request already waited; the kill settle applies to the first try, a running rebind up to 3 times. */
-    private void launchTarget(String record, long attempt, String pref, int waits) {
+    private void launchTarget(String record, long attempt, String pref) {
         if (!pathwayEnabled(this, pref)) {
             attemptUpdate(this, record, attempt, StatusPolicy.CANCELLED, "기능이 꺼져 실행 취소");
             return;
@@ -680,30 +875,37 @@ public final class BarService extends AccessibilityService {
             attemptUpdate(this, record, attempt, StatusPolicy.HANDED_OFF, "Gemini 요청 전달 중 · Gemini Assistant 창 표시는 확인하지 않음");
             return;
         }
-        boolean cts = MainActivity.cts(selected);
-        if (cts && waits < 3) {
-            long settle = waits == 0 ? googleKilledAt + KILL_SETTLE - SystemClock.elapsedRealtime() : 0;
-            long wait = Math.max(settle, VoiceRepair.busy() ? BUSY_RETRY : 0);
-            if (wait > 0) {
-                Log.i("PadCts", "Circle to Search waits " + wait + "ms for Google to restart");
-                handler.postDelayed(() -> {
-                    if (instance != this) return;
-                    // The screen may have gone off or locked meanwhile: no Circle to Search, and no MiCTS fallback, there.
-                    if (!unlockedScreen()) {
-                        attemptUpdate(this, record, attempt, StatusPolicy.CANCELLED, "대기 중 화면이 꺼지거나 잠겨 실행 취소");
-                        return;
-                    }
-                    launchTarget(record, attempt, pref, waits + 1);
-                }, wait);
-                return;
-            }
-        }
-        if (cts && CtsSession.open(this)) {
-            ctsAt = SystemClock.elapsedRealtime();
-            ctsRetryArmed = true; ctsRecord = record; ctsAttempt = attempt; ctsPref = pref;
-            attemptUpdate(this, record, attempt, StatusPolicy.ACCEPTED, MainActivity.CTS_ACCEPTED);
+        if (MainActivity.cts(selected)) {
+            long delay = googleKilledAt + KILL_SETTLE - SystemClock.elapsedRealtime();
+            if (delay > 0) handler.postDelayed(() -> launchCts(record, attempt, pref, selected, false), delay);
+            else launchCts(record, attempt, pref, selected, false);
             return;
         }
+        launchActivity(record, attempt, pref, false);
+    }
+
+    private boolean currentCts(String record, long attempt, String pref, String selected) {
+        return instance == this && unlockedScreen() && pathwayEnabled(this, pref) && selected.equals(target(this, pref))
+            && StatusPolicy.id(prefs(this).getString(record, null)) == attempt;
+    }
+
+    private void launchCts(String record, long attempt, String pref, String selected, boolean retry) {
+        CtsSession.afterPreparation(this, handler, () -> currentCts(record, attempt, pref, selected), prepared -> {
+            if (!currentCts(record, attempt, pref, selected)) {
+                attemptUpdate(this, record, attempt, StatusPolicy.CANCELLED, "화면 또는 실행 대상이 변경돼 실행 취소");
+            } else if (!prepared) {
+                attemptUpdate(this, record, attempt, StatusPolicy.FAILED, "Google 음성 서비스 준비 시간 초과");
+                CtsSession.showUnavailable(this);
+            } else if (CtsSession.open(this)) {
+                ctsAt = CtsSession.lastAcceptedAt();
+                ctsRetryArmed = !retry;
+                ctsRecord = record; ctsAttempt = attempt; ctsPref = pref; ctsTarget = selected;
+                attemptUpdate(this, record, attempt, StatusPolicy.ACCEPTED, MainActivity.CTS_ACCEPTED);
+            } else launchActivity(record, attempt, pref, true);
+        });
+    }
+
+    private void launchActivity(String record, long attempt, String pref, boolean cts) {
         try {
             startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.ATTEMPT, attempt)
                 .putExtra(MainActivity.DOUBLE, POWER_DOUBLE_TARGET.equals(pref)).putExtra(MainActivity.TARGET_PREF, pref)
@@ -896,12 +1098,11 @@ public final class BarService extends AccessibilityService {
         // The session of a request sent just before this kill died with it: ask once more after Google is back.
         if (ctsRetryArmed && now - ctsAt <= CTS_KILL_WINDOW) {
             ctsRetryArmed = false;
-            String record = ctsRecord; long attempt = ctsAttempt; String pref = ctsPref;
+            String record = ctsRecord; long attempt = ctsAttempt; String pref = ctsPref; String selected = ctsTarget;
             Log.i("PadCts", "Google killed " + (now - ctsAt) + "ms after Circle to Search: asking again in " + KILL_SETTLE + "ms");
+            long acceptedAt = ctsAt;
             handler.postDelayed(() -> {
-                if (instance != this || !unlockedScreen()) return;
-                launchTarget(record, attempt, pref, 1); // the settle already passed; only a running rebind still waits
-                ctsRetryArmed = false; // once per request: a further kill does not start another round
+                if (CtsSession.lastAcceptedAt() == acceptedAt) launchCts(record, attempt, pref, selected, true);
             }, KILL_SETTLE);
         }
         if (!getSystemService(PowerManager.class).isInteractive()) {
@@ -937,7 +1138,7 @@ public final class BarService extends AccessibilityService {
     }
 
     private final Runnable warm = () -> {
-        long sinceCts = SystemClock.elapsedRealtime() - ctsAt;
+        long sinceCts = SystemClock.elapsedRealtime() - CtsSession.lastAcceptedAt();
         if (sinceCts < CTS_GUARD) { // a rebind now would cut the Circle to Search session that just opened
             Log.i("PadVoice", "warm-up postponed " + (CTS_GUARD - sinceCts) + "ms: Circle to Search just requested");
             handler.postDelayed(this.warm, CTS_GUARD - sinceCts);
@@ -949,7 +1150,8 @@ public final class BarService extends AccessibilityService {
         // Device (2026-12-01): after a "permissions revoked" kill of every Google process this said "Google 음성 설정 아님"
         // with Google selected again a moment later. Like the power press (VoiceRepair.prepare), a drifted voice service is
         // first resynced from the assistant role; the two causes are named apart.
-        String skip = instance != this ? "서비스 교체 중" : !power(this) ? "전원 버튼 기능 꺼짐" : powerPending ? "실행 요청 처리 중" : null;
+        String skip = instance != this ? "서비스 교체 중" : !power(this) ? "전원 버튼 기능 꺼짐"
+            : powerPending || VoiceRepair.busy() ? "실행 요청 처리 중" : null;
         if (skip == null) { // only then may the voice service be rewritten (review: not for a feature that is off)
             if (BootRecovery.permitted(this) && !VoiceRepair.activationWanted(this, true)) VoiceRepair.resync(this);
             skip = !BootRecovery.permitted(this) ? "보안 설정 쓰기 권한 없음"
@@ -962,13 +1164,16 @@ public final class BarService extends AccessibilityService {
             return;
         }
         warmTiming.warmed(SystemClock.elapsedRealtime());
-        googleTouchedAt = SystemClock.elapsedRealtime();
         Context app = getApplicationContext();
         try {
             new Thread(() -> {
                 boolean restored = VoiceRepair.run(app);
                 Log.i("PadVoice", (idle ? "warm-up after idle" : "warm-up after Google kill") + " restored=" + restored);
-                if (!idle) handler.post(() -> googleNote(restored ? "다시 준비함" : "다시 준비 실패"));
+                handler.post(() -> {
+                    if (instance != this) return;
+                    if (restored) googleTouchedAt = SystemClock.elapsedRealtime();
+                    if (!idle) googleNote(restored ? "다시 준비함" : "다시 준비 실패");
+                });
             }, "PadGoogleWarm").start();
         } catch (RuntimeException | OutOfMemoryError unavailable) {
             Log.w("PadVoice", "warm-up thread unavailable");
@@ -1043,6 +1248,9 @@ public final class BarService extends AccessibilityService {
             if (Intent.ACTION_SCREEN_ON.equals(intent.getAction()) && forcedMode != ROTATION_DEFAULT) followSensor(true);
             configure();
             if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                String bottomTarget = target(BarService.this, MainActivity.TARGET_COMPONENT);
+                if (power(BarService.this) || (enabled(BarService.this) && (MainActivity.cts(bottomTarget)
+                        || GoogleAction.gemini(bottomTarget)))) VoiceRepair.resync(BarService.this);
                 if (warmOnScreen) afterGoogleKill();
                 // Never in place of a pending kill warm-up (review: that one keeps its Google kill record).
                 else if (SystemClock.elapsedRealtime() - googleTouchedAt >= IDLE_WARM_MS && power(BarService.this) && !handler.hasCallbacks(warm)) {
@@ -1111,9 +1319,11 @@ public final class BarService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
         bound = true;
+        tapReplayFailure = null;
         detach(); // re-added as an accessibility overlay
         prefs(this).edit().putBoolean(BootRecovery.APPROVED, true).apply();
         Alerts.accessibilityRestored(this);
+        Alerts.scheduleAccessibilityCheck(this, false);
         begin();
     }
 
@@ -1153,6 +1363,7 @@ public final class BarService extends AccessibilityService {
     }
 
     private void configure() {
+        cancelTapReplay();
         if (bound) unsubscribe();
         // Both modes (see keeper): accessibility overlay while bound, app overlay in overlay mode. Only while a feature
         // still runs (bar or the log-driven power functions); after 끄기 with nothing left, no window is kept.
@@ -1216,27 +1427,41 @@ public final class BarService extends AccessibilityService {
         view.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    pressActive = true;
                     moved = false; holdFired = false;
                     pressDown = event.getDownTime();
                     downX = event.getRawX(); downY = event.getRawY();
+                    if (touchTrace != null) touchTrace.clear();
+                    if (event.getPointerCount() == 1 && tapReplayActive(this)) {
+                        if (touchTrace == null) touchTrace = new SwipeTrace();
+                        touchTrace.add(downX, downY, 0);
+                    }
                     handler.removeCallbacks(longPress);
                     pressHold = holdMs(this);
                     handler.postDelayed(longPress, pressHold);
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > slop) {
-                        moved = true;
-                        handler.removeCallbacks(longPress);
-                    }
+                    if (pressActive) trackTouch(event, slop);
                     break;
                 case MotionEvent.ACTION_UP:
                     handler.removeCallbacks(longPress);
+                    boolean wasActive = pressActive;
+                    if (wasActive) trackTouch(event, slop);
+                    pressActive = false;
+                    long duration = event.getEventTime() - event.getDownTime();
                     // Device (gesture navigation + taskbar): ColorOS holds touches on the bar and replays a short press
                     // to this area only on release (down and up arrive together), so the timer never ran: fire here.
-                    if (BarGesture.releaseShouldTrigger(event.getEventTime()-event.getDownTime(), pressHold, moved, holdFired)) longPress.run();
+                    if (wasActive && BarGesture.releaseShouldTrigger(duration, pressHold, moved, holdFired)) longPress.run();
+                    if (TouchArea.replayStroke(wasActive, moved, holdFired, event.getPointerCount(), duration,
+                            pressHold, touchTrace != null && touchTrace.size() != 0, GestureDescription.getMaxGestureDuration())) {
+                        if (!moved || touchTrace.size() > 1) replayTouch(moved, moved ? duration : 1);
+                    }
+                    if (touchTrace != null) touchTrace.clear();
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_CANCEL:
+                    pressActive = false;
+                    if (touchTrace != null) touchTrace.clear();
                     moved = true;
                     handler.removeCallbacks(longPress);
                     break;
@@ -1248,16 +1473,19 @@ public final class BarService extends AccessibilityService {
             target = view;
             BarGesture.disableBreenoGesture(this);
             updateAppearance();
+            sendBroadcast(new Intent(STATE_CHANGED).setPackage(getPackageName()));
         }
         catch (RuntimeException error) { Log.e("PadBar", "Touch target unavailable", error); }
     }
 
     private void detach() {
+        cancelTapReplay();
         handler.removeCallbacks(longPress);
         if (target != null) {
             try { windows.removeViewImmediate(target); }
             catch (IllegalArgumentException ignored) { }
             target = null;
+            sendBroadcast(new Intent(STATE_CHANGED).setPackage(getPackageName()));
         }
     }
 
@@ -1270,7 +1498,7 @@ public final class BarService extends AccessibilityService {
         powerRequest++;
         boolean disconnected = bound;
         bound = false;
-        if (disconnected) Alerts.accessibilityDisconnected(this);
+        if (disconnected) Alerts.checkAccessibilitySoon(this);
         BootRecovery.serviceChanged();
         handler.removeCallbacks(warm);
         handler.removeCallbacks(logCheck);
@@ -1294,7 +1522,7 @@ public final class BarService extends AccessibilityService {
     @Override public boolean onUnbind(Intent intent) {
         boolean disconnected = bound;
         bound = false;
-        if (disconnected) Alerts.accessibilityDisconnected(this);
+        if (disconnected) Alerts.checkAccessibilitySoon(this);
         BootRecovery.serviceChanged();
         // Overlay mode keeps running as a started service: the touch area comes back as an app overlay.
         if (overlayMode(this) && instance == this) {

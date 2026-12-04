@@ -23,6 +23,15 @@ final class TouchArea {
 
     private TouchArea() {}
 
+    static int previewColor(boolean landscape) { return landscape ? 0xFFF59E0B : 0xFF2563EB; }
+
+    /** A stationary hold belongs to the app launcher; only completed single-finger taps/swipes can pass through. */
+    static boolean replayStroke(boolean active, boolean moved, boolean fired, int pointers, long duration,
+            long hold, boolean hasPath, long maxDuration) {
+        return active && !fired && pointers == 1 && hasPath && duration >= 0 && duration <= maxDuration
+            && (moved || duration < hold);
+    }
+
     static int clamp(int value, int low, int high) { return Math.max(low, Math.min(high, value)); }
 
     /** {x, bottom, width, height}, kept entirely on a screen of screenWidth × screenHeight dp. */

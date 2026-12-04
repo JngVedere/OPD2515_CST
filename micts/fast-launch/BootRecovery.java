@@ -16,7 +16,7 @@ import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
 
-/** Watches this app's accessibility connection and attempts one opted-in restore after user unlock. */
+/** Bounded, opted-in accessibility recovery after the first user unlock. */
 final class BootRecovery {
     static final String SERVICE = "dev.padhelper.fastcts/dev.padhelper.fastcts.BarService";
     static final String SHORT_SERVICE = "dev.padhelper.fastcts/.BarService";
@@ -25,6 +25,10 @@ final class BootRecovery {
     static final String APPROVED = "accessibility_approved";
     private static final String TAG = "PadBoot";
     private static final long WINDOW_MS = 30_000;
+    private static final long RETRY_MS = 1000, BIND_GRACE_MS = 8000, REBIND_GAP_MS = 250;
+    private static final String WATCH_BOOT = "watch_boot", WATCH_END = "watch_end", ATTEMPTS = "watch_attempts";
+    /** 0 = unused, positive = waiting to restore our own removal, -1 = already tried. */
+    private static final String REBIND_AT = "watch_rebind_at";
     /** Device: OplusRiskAccessibilityController disables sideloaded services once per boot (USER_UNLOCKED + 1s). A restore
      *  that lands before that check is undone, so a second attempt restores after it. */
     static final int RESTORE_ATTEMPTS = 2;
@@ -137,34 +141,46 @@ final class BootRecovery {
             app.unregisterReceiver(unlockReceiver);
             unlockReceiver = null;
         }
+        openWatch(app, true);
+    }
+
+    /** A foreground launch or the boot recovery job can continue a window already started this boot. */
+    static void resume(Context context) {
+        if (isUserUnlocked(context)) openWatch(context.getApplicationContext(), false);
+    }
+
+    private static void openWatch(Context app, boolean bootEvent) {
+        if (watch != null) return;
         int count = bootCount(app);
+        if (count < 0) return;
         SharedPreferences state = boot(app);
-        if (count < 0 || state.getInt("watch_boot", -1) == count) return;
-        // Consume the first unlock even if monitoring is disabled. Later deliveries in this boot must not open a new window.
-        if (!state.edit().putInt("watch_boot", count).commit()) {
-            Log.w(TAG, "Unable to record boot check");
-            return;
+        if (state.getInt(WATCH_BOOT, -1) != count) {
+            if (!bootEvent) return;
+            long end = watchWanted(app) ? SystemClock.elapsedRealtime() + WINDOW_MS : 0;
+            if (!state.edit().putInt(WATCH_BOOT, count).putLong(WATCH_END, end).remove(ATTEMPTS).remove(REBIND_AT).commit()) {
+                Log.w(TAG, "Unable to record boot check");
+                return;
+            }
+            if (end > 0) Alerts.scheduleBootRecoveryCheck(app, RETRY_MS);
         }
-        if (!watchWanted(app)) {
-            Log.i(TAG, "Accessibility watch skipped: wanted=" + wanted(app) + " enabled=" + BarService.enabled(app)
-                + " overlay=" + BarService.overlayMode(app) + " previouslyBound=" + bar(app).getBoolean(APPROVED, false));
-            return;
-        }
-        watch = new Watch(app);
+        long end = state.getLong(WATCH_END, 0);
+        if (end == 0) return;
+        watch = new Watch(app, state, end);
         try {
             watch.start();
         } catch (RuntimeException error) {
-            watch.close("error");
+            if (watch != null) watch.close("error", false);
             Log.w(TAG, "Accessibility watch unavailable", error);
         }
     }
 
     static void serviceChanged() {
-        if (watch != null) watch.check("service", false);
+        if (watch != null) watch.check("service");
     }
 
     static void stop(Context context) {
-        if (watch != null) watch.close("disabled");
+        if (watch != null) watch.close("disabled", true);
+        else if (isUserUnlocked(context)) boot(context).edit().remove(WATCH_END).remove(REBIND_AT).apply();
         Alerts.accessibilityRestored(context);
     }
 
@@ -180,7 +196,7 @@ final class BootRecovery {
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, withOwn(current))) return false;
             return Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
                 || Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1);
-        } catch (SecurityException refused) {
+        } catch (RuntimeException refused) {
             Log.w(TAG, "Accessibility restore permission unavailable", refused);
             return false;
         }
@@ -188,71 +204,128 @@ final class BootRecovery {
 
     private static final class Watch {
         private final Context app;
+        private final SharedPreferences state;
+        private final long end;
         private final Handler handler = new Handler(Looper.getMainLooper());
-        private final long start = SystemClock.elapsedRealtime();
+        private final Runnable tick = () -> check("timer");
         private final ContentObserver observer = new ContentObserver(handler) {
-            @Override public void onChange(boolean selfChange) { check("settings", false); }
+            @Override public void onChange(boolean selfChange) { check("settings"); }
         };
-        private int attempts;
-        private boolean notified;
+        private long unboundSince = -1, retryAt;
+        private int notified;
         private String lastState;
 
-        Watch(Context app) { this.app = app; }
+        Watch(Context app, SharedPreferences state, long end) { this.app = app; this.state = state; this.end = end; }
 
         void start() {
             for (String key : new String[]{Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, Settings.Secure.ACCESSIBILITY_ENABLED}) {
                 app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(key), false, observer);
             }
-            handler.postDelayed(() -> check("deadline", true), WINDOW_MS);
-            check("unlock", false);
+            check("start");
         }
 
-        void check(String event, boolean deadline) {
+        void check(String event) {
             if (watch != this) return;
-            long age = SystemClock.elapsedRealtime() - start;
-            if (!deadline && age >= WINDOW_MS) {
-                close("expired");
-                return;
-            }
             try {
+                long now = SystemClock.elapsedRealtime();
+                long rebindAt = state.getLong(REBIND_AT, 0);
+                int attempts = state.getInt(ATTEMPTS, 0);
+                if (rebindAt > 0 && !BarService.overlayMode(app)) {
+                    // Complete our own removal even if the window elapsed while this process was gone.
+                    if (now < rebindAt) { schedule(rebindAt, now); return; }
+                    boolean restored = (BarService.accessibilityRegistered(app) && BarService.accessibilityBound()) || restore(app);
+                    if (!restored && attempts < RESTORE_ATTEMPTS && now + RETRY_MS < end
+                            && state.edit().putInt(ATTEMPTS, attempts + 1).putLong(REBIND_AT, now + RETRY_MS).commit()) {
+                        schedule(now + RETRY_MS, now);
+                        return;
+                    }
+                    state.edit().putLong(REBIND_AT, -1).commit();
+                    if (!restored && !BarService.accessibilityRegistered(app)) notifyMissing(false);
+                }
                 if (!watchWanted(app)) {
-                    close("disabled");
+                    close("disabled", true);
                     Alerts.accessibilityRestored(app);
                     return;
                 }
                 boolean registered = BarService.accessibilityRegistered(app);
                 boolean enabled = Settings.Secure.getInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1;
                 boolean bound = BarService.accessibilityBound();
-                String state = "registered=" + registered + " master=" + enabled + " bound=" + bound
+                String status = "registered=" + registered + " master=" + enabled + " bound=" + bound
                     + " logsWanted=" + BarService.logsWanted(app) + " logState=" + BarService.logState();
-                if (deadline || !state.equals(lastState)) {
-                    Log.i(TAG, "Accessibility watch " + event + " at " + age + "ms: " + state);
-                    lastState = state;
+                if (now >= end || !status.equals(lastState)) {
+                    Log.i(TAG, "Accessibility watch " + event + ": " + status);
+                    lastState = status;
                 }
-                // ColorOS removes our service from the list. A temporary master-switch change before binding can
-                // precede that removal and must leave the restore attempts available.
-                if (!registered && attempts < RESTORE_ATTEMPTS && age < WINDOW_MS && wanted(app)) {
-                    attempts++;
+                if (now >= end) {
+                    if (!registered || !bound) notifyMissing(registered);
+                    close("deadline", true);
+                    return;
+                }
+                if (bound || !registered) unboundSince = -1;
+                else if (unboundSince < 0) unboundSince = now;
+                if (bound && registered) notified = 0;
+                boolean canRestore = active(app) && attempts < RESTORE_ATTEMPTS;
+                if (canRestore && retryAt > now) { schedule(retryAt, now); return; }
+                boolean retry = retryAt != 0;
+                retryAt = 0;
+                if (canRestore && (!registered || (retry && !enabled && !bound)) && recordAttempt(attempts)) {
                     boolean submitted = restore(app);
-                    Log.i(TAG, "Accessibility restore " + attempts + "/" + RESTORE_ATTEMPTS + " submitted=" + submitted);
-                    if (submitted) return;
+                    Log.i(TAG, "Accessibility restore " + (attempts + 1) + "/" + RESTORE_ATTEMPTS + " submitted=" + submitted);
+                    if (!submitted && attempts + 1 < RESTORE_ATTEMPTS) retryAt = Math.min(now + RETRY_MS, end);
+                    if (!submitted && retryAt == 0 && !BarService.accessibilityRegistered(app)) notifyMissing(false);
+                    schedule(submitted ? now + BIND_GRACE_MS : retryAt == 0 ? end : retryAt, now);
+                    return;
                 }
-                if (!notified && (!registered || (deadline && (!enabled || !bound)))) {
-                    notified = true;
-                    Alerts.accessibilityMissing(app);
+                if (canRestore && registered && !bound && rebindAt == 0) {
+                    long when = unboundSince + BIND_GRACE_MS;
+                    if (Math.max(now, when) + REBIND_GAP_MS + RETRY_MS < end) {
+                        if (now < when) { schedule(when, now); return; }
+                        if (rebind(now, attempts)) return;
+                    }
                 }
+                if (!registered) notifyMissing(false);
+                schedule(end, now);
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to check accessibility", error);
-                close("error");
-            } finally {
-                if (deadline) close("deadline");
+                close("error", false);
             }
         }
 
-        void close(String reason) {
+        private void schedule(long at, long now) {
+            handler.removeCallbacks(tick);
+            handler.postDelayed(tick, Math.max(0, Math.min(at, end) - now));
+        }
+
+        private boolean recordAttempt(int attempts) {
+            return state.edit().putInt(ATTEMPTS, attempts + 1).commit();
+        }
+
+        private boolean rebind(long now, int attempts) {
+            var resolver = app.getContentResolver();
+            String current = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (!containsOwn(current) || BarService.accessibilityBound()) return false;
+            long restoreAt = now + REBIND_GAP_MS;
+            if (!Alerts.scheduleBootRecoveryCheck(app, RETRY_MS) || !state.edit().putInt(ATTEMPTS, attempts + 1)
+                    .putLong(REBIND_AT, restoreAt).commit()) return false;
+            schedule(restoreAt, now);
+            // The journal and resume job exist before changing the list. Keep all other services intact.
+            try { Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, withoutOwn(current)); }
+            catch (RuntimeException error) { Log.w(TAG, "Accessibility rebind removal unavailable", error); }
+            return true;
+        }
+
+        private void notifyMissing(boolean registered) {
+            int notice = registered ? 2 : 1;
+            if (notified == notice) return;
+            notified = notice;
+            Alerts.accessibilityMissing(app);
+        }
+
+        void close(String reason, boolean complete) {
             if (watch != this) return;
             watch = null;
             handler.removeCallbacksAndMessages(null);
+            if (complete) state.edit().remove(WATCH_END).remove(REBIND_AT).commit();
             app.getContentResolver().unregisterContentObserver(observer);
             Log.i(TAG, "Accessibility watch closed: " + reason);
         }
