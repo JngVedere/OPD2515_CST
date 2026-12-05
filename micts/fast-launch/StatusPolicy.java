@@ -105,16 +105,22 @@ final class StatusPolicy {
     /** ApplicationExitInfo.REASON_OTHER ("OTHER KILLS BY SYSTEM"). */
     static final int EXIT_OTHER = 13;
 
-    /**
-     * The newest exit was ColorOS's cleanup kill (device: recents "모두 닫기" records reason 13 and, as the app reads it,
-     * description "[UNKNOWN] o-kill(2)" unless the recents card is locked) and it happened after the user last said the
-     * card is locked.
-     */
-    static boolean cleanupKill(int reason, String description, long at, long lockedAt) {
-        return reason == EXIT_OTHER && description != null && description.contains("o-kill") && at > lockedAt;
-    }
-
     private static final java.util.regex.Pattern OPLUS_KILL = java.util.regex.Pattern.compile("o-(kill|stop)\\((\\d{1,4})\\)");
+
+    enum Cleanup { NONE, RECENTS_CLEAR_ALL, RECENTS_CARD, SYSTEM }
+
+    /** ColorOS reports the cleanup path, without identifying who asked it to remove a card. */
+    static Cleanup cleanup(int reason, String description) {
+        if (reason != EXIT_OTHER || description == null) return Cleanup.NONE;
+        var match = OPLUS_KILL.matcher(description);
+        if (!match.find() || !"kill".equals(match.group(1))) return Cleanup.NONE;
+        return switch (Integer.parseInt(match.group(2))) {
+            case 2 -> Cleanup.RECENTS_CLEAR_ALL;
+            case 40 -> Cleanup.RECENTS_CARD;
+            case 1, 5, 6, 17, 24, 32, 33, 37, 38, 392 -> Cleanup.SYSTEM;
+            default -> Cleanup.NONE;
+        };
+    }
 
     /**
      * 최근 실행 기록's diagnosis line for the newest ApplicationExitInfo of this app. ColorOS cleanups (reason 13) carry
@@ -130,7 +136,7 @@ final class StatusPolicy {
                 if ("stop".equals(m.group(1))) return "ColorOS가 앱을 중지함 (" + code + ")";
                 switch (Integer.parseInt(m.group(2))) {
                     case 2: return "최근 앱 '모두 닫기' (" + code + ")";
-                    case 40: return "최근 앱에서 이 앱 카드를 닫음 (" + code + ")";
+                    case 40: return "최근 앱 카드 제거 (" + code + ")";
                     case 32: case 33: case 392: return "메모리 부족 정리 (" + code + ")";
                     case 3: return "딥 클린 정리 (" + code + ")";
                     case 1: case 24: case 37: case 38: return "절전·화면 정리 (" + code + ")";

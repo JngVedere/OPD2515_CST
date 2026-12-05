@@ -527,7 +527,7 @@ public final class SetupActivity extends Activity {
         text("Google을 허용해주세요. 재부팅 직후 Gemini가 더 빨리 열립니다.", 14);
         button("앱 정보와 절전 설정", this::openAppInfo);
         button("최근 앱 정리 제외 설정", this::recentLockPrompt);
-        button("설정 닫기", () -> { applyRecentVisibility(); moveTaskToBack(true); });
+        button("설정 닫기", this::finishAndRemoveTask);
 
         body = settingsPage; // 연동, 알림, 업데이트, 초기화 and the footer live on the 설정 page.
         section = body;
@@ -3624,16 +3624,17 @@ public final class SetupActivity extends Activity {
 
     private static final String RECENT_LOCKED_AT = "recent_locked_at";
 
-    /**
-     * The card lock is unreadable too, but its absence is not: an unlocked app is killed by recents "모두 닫기" (even with
-     * the card hidden), which its own exit history records. Only the newest exit counts.
-     */
-    private boolean cleanupKilled() {
+    /** Only the newest exit counts. A later lock confirmation clears the Clear All reminder. */
+    private StatusPolicy.Cleanup latestCleanup() {
         try {
-            for (android.app.ApplicationExitInfo exit : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 1))
-                return StatusPolicy.cleanupKill(exit.getReason(), exit.getDescription(), exit.getTimestamp(), preferences.getLong(RECENT_LOCKED_AT, 0));
+            for (android.app.ApplicationExitInfo exit : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 1)) {
+                StatusPolicy.Cleanup cleanup = StatusPolicy.cleanup(exit.getReason(), exit.getDescription());
+                if (cleanup == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL && exit.getTimestamp() <= preferences.getLong(RECENT_LOCKED_AT, 0))
+                    return StatusPolicy.Cleanup.NONE;
+                return cleanup;
+            }
         } catch (RuntimeException unavailable) { }
-        return false;
+        return StatusPolicy.Cleanup.NONE;
     }
 
     /** Recents-lock guide in progress: the "최근 앱에 표시" state to restore afterwards (null: none). */
@@ -3753,11 +3754,15 @@ public final class SetupActivity extends Activity {
             warn("관련 실행에서 Google이 막혔습니다", "Gemini가 늦게 열리거나 열리지 않을 수 있습니다.\n눌러서 관련 실행에서 Google을 켜주세요.", this::relatedStartPrompt);
         else if (relatedConfirmed == 0 && relatedStarted == 0)
             warn("관련 실행에서 Google이 켜져 있는지 확인해주세요", "꺼져 있으면 Gemini가 늦게 열릴 수 있습니다.\n앱이 이 설정을 직접 읽을 수 없어 한 번 확인이 필요합니다.", this::relatedStartPrompt);
-        if (cleanupKilled())
+        StatusPolicy.Cleanup cleanup = latestCleanup();
+        if (cleanup == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL)
             // Re-approval only matters when an option reads device logs (ColorOS bar, power button).
             warn("최근 앱 정리로 앱이 종료되었습니다", (BarService.logsWanted(this) ? "기기 로그를 다시 승인해야 합니다.\n" : "") + "최근 앱에서 이 앱 카드를 잠가 두면 막을 수 있습니다.\n눌러서 방법 보기", this::recentLockPrompt);
-        // ColorOS keeps the recents lock list unreadable to apps (signature permission), so: a reminder until the user
-        // confirms the lock; a cleanup kill after that proves it missing and shows the warning above again.
+        else if (cleanup == StatusPolicy.Cleanup.SYSTEM)
+            warn("ColorOS가 앱을 강제로 정리하였습니다.", "현재 이 문제에 대해서 조치 중입니다.", null);
+        else if (cleanup == StatusPolicy.Cleanup.RECENTS_CARD)
+            warn("최근 앱 카드가 제거되었습니다", "종료를 요청한 주체는 확인할 수 없습니다.", null);
+        // ColorOS keeps the lock list unreadable to apps, so remind users until they confirm the lock.
         else if (preferences.getLong(RECENT_LOCKED_AT, 0) == 0)
             warn("최근 앱에서 이 앱이 잠겨 있지 않을 수 있습니다", "잠그지 않으면 '모두 닫기' 때 앱이 종료됩니다.\n눌러서 최근 앱에서 잠그기", this::recentLockPrompt);
         warnings.setVisibility(warnings.getChildCount() == 0 ? android.view.View.GONE : android.view.View.VISIBLE);
@@ -3771,7 +3776,7 @@ public final class SetupActivity extends Activity {
         view.setText(text);
         view.setLineSpacing(dp(2), 1f);
         view.setPadding(0, dp(10), 0, dp(10));
-        view.setOnClickListener(v -> fix.run());
+        if (fix != null) view.setOnClickListener(v -> fix.run());
         if (warnings.getChildCount() > 0) divider(warnings);
         warnings.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
@@ -3859,7 +3864,7 @@ public final class SetupActivity extends Activity {
         else if (confirmed > 0) row.add("관련 실행", true, "켜짐");
         else if (started > 0) row.add("관련 실행", true, "막힘 없음");
         else row.add("관련 실행", false, "확인 불가");
-        if (cleanupKilled()) row.add("최근 앱 잠금", false, "잠겨 있지 않음"); // recents "모두 닫기" killed this app
+        if (latestCleanup() == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL) row.add("최근 앱 잠금", false, "확인 필요");
         else if (preferences.getLong(RECENT_LOCKED_AT, 0) != 0) row.add("최근 앱 잠금", true, "잠금");
         else row.add("최근 앱 잠금", false, "확인 불가");
 

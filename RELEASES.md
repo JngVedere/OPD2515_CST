@@ -5,6 +5,7 @@ OpdCTS의 버전별 변경 사항입니다. 최신 버전이 위에 있습니다
 
 | 버전 | 채널 | 날짜 |
 | --- | --- | --- |
+| [v0.5.1](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.1) | 정식 | 2026-12-05 |
 | [v0.5.0](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0) | 정식 | 2026-12-05 |
 | [v0.5.0-beta2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta2) | 베타 | 2026-12-04 |
 | [v0.5.0-beta](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.0-beta) | 베타 | 2026-12-03 |
@@ -23,6 +24,18 @@ OpdCTS의 버전별 변경 사항입니다. 최신 버전이 위에 있습니다
 | [v0.3.2](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.3.2) | 정식 | 2026-11-16 |
 | [v0.3.0](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.3.0) | 정식 | 2026-11-15 |
 | [v0.2.6](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.2.6) | 정식 | 2026-11-15 |
+
+---
+
+## [v0.5.1](https://github.com/JngVedere/OPD2515_CST/releases/tag/v0.5.1) · 2026-12-05 · 정식
+
+설정을 닫은 뒤 최근 앱에 작업이 남지 않도록 하고, ColorOS가 앱을 종료했을 때 표시하는 안내를 개선했습니다.
+
+#### 최근 앱 · 종료 안내
+
+- **‘설정 닫기’** 를 누르면 설정 화면을 닫고 해당 작업을 최근 앱 목록에서 제거합니다.
+- **최근 앱 모두 닫기** · **개별 카드 제거** · **ColorOS 시스템 정리** 를 구분해 안내합니다. 카드가 제거됐다는 기록만 있는 경우에는 **‘최근 앱 카드가 제거되었습니다’** 로 표시합니다.
+- ColorOS의 메모리·절전 관리 등으로 앱이 종료된 경우 **‘ColorOS가 앱을 강제로 정리하였습니다.’** 와 **‘현재 이 문제에 대해서 조치 중입니다.’** 를 표시합니다. 최근 앱 잠금을 다시 확인할 필요가 있는 경우에는 **‘권한 상태 확인’** 에서 **‘확인 필요’** 로 표시합니다.
 
 ---
 
