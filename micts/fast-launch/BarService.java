@@ -240,7 +240,10 @@ public final class BarService extends AccessibilityService {
     static String target(Context context, String pref) {
         // Defaults (user request): long press Gemini Assistant, double press Google 검색, bottom area Circle to Search.
         String fallback = POWER_TARGET.equals(pref) ? GoogleAction.GEMINI : BRIDGE_TARGET.equals(pref) ? GoogleAction.SEARCH : "";
-        return GoogleAction.resolve(prefs(context).getString(pref, fallback), lockedAssist(context));
+        String saved = prefs(context).getString(pref, fallback);
+        // 지금 앱 초소형화: bottom, long press and bridge double press only, and only while its experimental switch is on.
+        if (MiniWindow.KEY.equals(saved) && !(MiniWindow.on(context) && java.util.Arrays.asList(MiniWindow.PREFS).contains(pref))) saved = fallback;
+        return GoogleAction.resolve(saved, lockedAssist(context));
     }
     static void setDoublePress(Context context, boolean on) {
         prefs(context).edit().putBoolean(POWER_DOUBLE, on).apply();
@@ -869,6 +872,8 @@ public final class BarService extends AccessibilityService {
             return;
         }
         String selected = target(this, pref);
+        // 지금 앱 초소형화 (experimental): read the app in front right here, before any activity of this app could cover it.
+        if (MiniWindow.KEY.equals(selected)) { MiniWindow.trigger(this, record, attempt); return; }
         // Gemini Assistant (user request: a choice for every trigger): the tile's path, rebind then the voice session.
         if (GoogleAction.gemini(selected)) {
             tileAssistant(this, pref);
@@ -1030,6 +1035,11 @@ public final class BarService extends AccessibilityService {
      * PowerDoubleActivity: the Power Bridge reported ColorOS's double press (no device log). Gemini Assistant follows the
      * locked-screen option like a long press; anything else opens only on an unlocked screen.
      */
+    private static boolean bridgeLocked(Context app) {
+        return app.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()
+            || !app.getSystemService(PowerManager.class).isInteractive();
+    }
+
     static void bridgePressed(Context context) {
         Context app = context.getApplicationContext();
         Log.i("PadBridge", "double press: on=" + bridgeDouble(app) + " target=" + target(app, BRIDGE_TARGET) + " running=" + (instance != null));
@@ -1037,8 +1047,7 @@ public final class BarService extends AccessibilityService {
             attemptBegin(app, LAST_DOUBLE, StatusPolicy.CANCELLED, BRIDGE_INPUT, "두 번 눌러 앱 열기 꺼짐");
             return;
         }
-        boolean locked = app.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()
-            || !app.getSystemService(PowerManager.class).isInteractive();
+        boolean locked = bridgeLocked(app);
         String selected = target(app, BRIDGE_TARGET);
         if (GoogleAction.gemini(selected)) {
             if (locked && !GoogleAction.locked(selected)) {
@@ -1055,6 +1064,13 @@ public final class BarService extends AccessibilityService {
         }
         BarService service = instance;
         long attempt = attemptBegin(app, LAST_DOUBLE, StatusPolicy.PENDING, BRIDGE_INPUT, "입력 인식 · 실행 화면 시작 요청");
+        if (MiniWindow.KEY.equals(selected)) {
+            // Directly, never via MainActivity (it would cover the app). Posted so PowerDoubleActivity finishes first;
+            // MiniWindow retries briefly while the bridge or this app is still in front, rechecking these gates each time.
+            new Handler(Looper.getMainLooper()).post(() -> MiniWindow.trigger(app, LAST_DOUBLE, attempt,
+                () -> bridgeDouble(app) && !bridgeLocked(app) && MiniWindow.KEY.equals(target(app, BRIDGE_TARGET))));
+            return;
+        }
         if (service != null) { service.launchTarget(LAST_DOUBLE, attempt, BRIDGE_TARGET); return; }
         try {
             app.startActivity(new Intent(app, MainActivity.class).putExtra(MainActivity.ATTEMPT, attempt).putExtra(MainActivity.TARGET_PREF, BRIDGE_TARGET)
@@ -1511,6 +1527,7 @@ public final class BarService extends AccessibilityService {
         handler.removeCallbacks(declinedRetry);
         running = false;
         cancelPending();
+        MiniWindow.dispose();
         detach();
         unkeep();
         unrotate();

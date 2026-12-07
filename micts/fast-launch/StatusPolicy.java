@@ -136,7 +136,7 @@ final class StatusPolicy {
                 if ("stop".equals(m.group(1))) return "ColorOS가 앱을 중지함 (" + code + ")";
                 switch (Integer.parseInt(m.group(2))) {
                     case 2: return "최근 앱 '모두 닫기' (" + code + ")";
-                    case 40: return "최근 앱 카드 제거 (" + code + ")";
+                    case 40: return "ColorOS 최근 앱 카드 정리 (" + code + ")";
                     case 32: case 33: case 392: return "메모리 부족 정리 (" + code + ")";
                     case 3: return "딥 클린 정리 (" + code + ")";
                     case 1: case 24: case 37: case 38: return "절전·화면 정리 (" + code + ")";

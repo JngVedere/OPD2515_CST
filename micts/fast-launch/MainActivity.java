@@ -88,6 +88,12 @@ public final class MainActivity extends Activity {
             return;
         }
         String selected = forceCts ? "" : BarService.target(this, pref);
+        if (MiniWindow.KEY.equals(selected)) {
+            // Only BarService.launchTarget / bridgePressed may run it: here this activity is already in front of the app.
+            record(StatusPolicy.FAILED, "지금 앱 초소형화는 실행 화면을 거치면 동작하지 않음");
+            finish();
+            return;
+        }
         if (!selected.isEmpty()) {
             // A Google function picked in 앱 선택 (user request): Gemini Assistant as the tile does it, the rest as activities.
             if (GoogleAction.is(selected)) {

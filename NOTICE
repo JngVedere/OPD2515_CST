@@ -18,3 +18,7 @@ Referenced projects (ideas and system-call facts; no source files are included):
 Included third-party code:
 - AndroidHiddenApiBypass 6.1 (LSPosed), Apache License 2.0 — https://github.com/LSPosed/AndroidHiddenApiBypass
   Full notice: micts/fast-launch/res/raw/notice_hidden_api_bypass.txt (also shipped inside the app).
+
+Included third-party data:
+- Universal Debloat List (Universal Debloater Alliance), GNU General Public License v3.
+  Source and snapshot details: micts/fast-launch/res/raw/notice_debloat_list.txt (also shipped inside the app).

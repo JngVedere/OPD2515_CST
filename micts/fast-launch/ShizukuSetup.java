@@ -9,6 +9,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import rikka.shizuku.Shizuku;
 
@@ -137,6 +146,72 @@ final class ShizukuSetup {
         } finally {
             if (process != null) try { process.destroy(); } catch (RuntimeException | LinkageError ignored) { }
         }
+    }
+
+    /** Timed commands, hung ones included: past this many a new command fails at once instead of piling up threads. */
+    private static final ThreadPoolExecutor TIMED = new ThreadPoolExecutor(0, 4, 10, TimeUnit.SECONDS,
+        new SynchronousQueue<>(), task -> {
+            Thread thread = new Thread(task, "ShizukuTimed");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+    /** The caller must stop issuing commands for this package when the command's outcome is uncertain. */
+    static final class TimedCommandUnavailable extends IOException {
+        TimedCommandUnavailable(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /** Fixed-argument command with a caller-side deadline covering the remote start and exit. */
+    static void runTimed(long millis, String... command) throws IOException {
+        String[] shell = new String[command.length + 4];
+        shell[0] = "/system/bin/sh";
+        shell[1] = "-c";
+        shell[2] = "exec \"$@\" >/dev/null 2>&1";
+        shell[3] = "opdcts-pm";
+        System.arraycopy(command, 0, shell, 4, command.length);
+        AtomicReference<Process> started = new AtomicReference<>();
+        AtomicBoolean abandoned = new AtomicBoolean();
+        Future<Integer> exit;
+        try {
+            exit = TIMED.submit(() -> {
+                if (!granted()) throw new TimedCommandUnavailable("Shizuku 연결과 권한이 필요합니다.", null);
+                Process process = newProcess(shell);
+                started.set(process);
+                try {
+                    if (abandoned.get()) throw new IOException("시스템 명령이 취소되었습니다.");
+                    return process.waitFor();
+                } finally { release(process); }
+            });
+        } catch (RejectedExecutionException busy) {
+            throw new TimedCommandUnavailable("이전 시스템 명령이 아직 끝나지 않았습니다.", busy);
+        }
+        try {
+            if (exit.get(millis, TimeUnit.MILLISECONDS) != 0) throw new IOException("시스템 명령을 실행하지 못했습니다.");
+        } catch (TimeoutException late) {
+            abandon(exit, started, abandoned);
+            throw new TimedCommandUnavailable("시스템 명령이 제한 시간 안에 끝나지 않았습니다.", late);
+        } catch (InterruptedException interrupted) {
+            abandon(exit, started, abandoned);
+            Thread.currentThread().interrupt();
+            throw new TimedCommandUnavailable("시스템 명령이 중단되었습니다.", interrupted);
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof IOException io) throw io;
+            throw new IOException("Shizuku 명령 실행 상태를 확인하지 못했습니다.", failed.getCause());
+        }
+    }
+
+    /** Either the worker sees abandoned after starting, or this sees the started process: one of them releases it. */
+    private static void abandon(Future<?> exit, AtomicReference<Process> started, AtomicBoolean abandoned) {
+        abandoned.set(true);
+        exit.cancel(true);
+        Process process = started.get();
+        if (process == null) return;
+        try { TIMED.execute(() -> release(process)); }
+        catch (RejectedExecutionException busy) { /* bounded: the worker still releases it if its call returns */ }
+    }
+
+    private static void release(Process process) {
+        try { process.destroy(); } catch (RuntimeException | LinkageError ignored) { }
     }
 
     /** One setup stage: a label for the progress line and its shell lines (run in order, failures collected). */

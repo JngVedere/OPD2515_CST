@@ -1,0 +1,7 @@
+Universal Debloat List — Universal Debloater Alliance contributors
+GNU General Public License, version 3. See the project's LICENSE file.
+
+This app bundles the package names, recommendation levels, and descriptions from uad_lists.json.
+The bundled JSON stores only those fields and short codes for the levels.
+
+https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation/blob/61fda8ba7b07aff0fb1351e705455ae3961fb868/resources/assets/uad_lists.json

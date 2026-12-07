@@ -58,7 +58,8 @@ public final class SetupActivity extends Activity {
     private SharedPreferences preferences;
     /** The whole 터치 영역 block: shown only with 하단 영역 인식 (refresh). */
     private LinearLayout touchAreaBlock;
-    private Switch runSwitch, tapReplaySwitch, recentSwitch, bootSwitch, powerSwitch, overlaySwitch;
+    private Switch runSwitch, tapReplaySwitch, recentSwitch, bootSwitch, powerSwitch, overlaySwitch, miniSwitch;
+    private android.view.View miniSettingsRow;
     private LinearLayout touchAreaOptions, areaCustomization, areaDirections;
     private boolean areaPreviewResumed;
     private boolean areaOrientationRequested;
@@ -582,9 +583,14 @@ public final class SetupActivity extends Activity {
         body = protectionPage;
         section = body;
         pageTitle("보호");
-        TextView emptyMenuHint = text("아직 아무것도 없어요! 곧 찾아뵐게요", 16);
-        emptyMenuHint.setTextColor(secondary);
-        emptyMenuHint.setPadding(dp(4), dp(24), dp(4), dp(24));
+        section("개인정보");
+        actionRow("광고 추적", () -> {
+            Intent intent = new Intent("oplus.intent.action.settings.OAID_MAIN").setPackage("com.android.settings");
+            if (!Tweaks.start(this, intent))
+                Toast.makeText(this, "이 기기에서는 광고 추적 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
+        section("앱 관리");
+        actionRow("디블로트", true, () -> choose(TouchAppsActivity.PICK_DEBLOAT));
         body = developerPage;
         section = body;
         pageTitle("명령어");
@@ -787,6 +793,29 @@ public final class SetupActivity extends Activity {
             updateOptionalMenus();
         }, row -> row.addView(adbBadge(null)));
         text("켜면 하단 메뉴의 설정 앞에 명령어 메뉴가 표시됩니다.", 14);
+        section = experimentalBox(experimentalContent);
+        miniSwitch = toggle("앱 선택에 '지금 앱 초소형화 하기' 추가", MiniWindow.on(this), (view, checked) -> {
+            if (syncing) return;
+            if (checked && !Settings.canDrawOverlays(this)) {
+                setSynced(miniSwitch, false); // On only once the permission is there.
+                openOverlayPermission();
+                return;
+            }
+            MiniWindow.setOn(this, checked); // off returns each trigger that selected it to its own default
+            miniSettingsRow.setVisibility(checked ? android.view.View.VISIBLE : android.view.View.GONE);
+            if (checked && !ShizukuSetup.granted()) Toast.makeText(this, "실행하려면 Shizuku 연동이 필요합니다.", Toast.LENGTH_LONG).show();
+            refresh();
+        }, row -> row.addView(adbBadge(null)));
+        text("켜면 하단 실행, 전원 버튼 길게 누르기, 전원 버튼 두 번 누르기의 '앱 선택'에 '지금 앱 초소형화 하기'가 추가됩니다.\n"
+            + "고른 동작을 하면 지금 보고 있는 앱을 아주 작은 창으로 옮깁니다.\n"
+            + "작은 창은 끌어서 옮길 수 있습니다.\n"
+            + "작은 창을 두 번 빠르게 누르거나 그 동작을 다시 하면 원래 화면으로 돌아옵니다.\n"
+            + "분할 화면, 플로팅 창, 홈 화면, 잠금 화면에서는 동작하지 않습니다.\n"
+            + "Shizuku 연동과 '다른 앱 위에 표시' 권한이 필요합니다.\n"
+            + "끄면 이 항목을 고른 곳만 기본값으로 돌아갑니다 (하단 서클 투 서치, 길게 누르기 Gemini Assistant, 두 번 누르기 Google 검색).", 14);
+        actionRow("초소형화 설정", this::miniSettingsDialog);
+        miniSettingsRow = section.getChildAt(section.getChildCount() - 1);
+        miniSettingsRow.setVisibility(MiniWindow.on(this) ? android.view.View.VISIBLE : android.view.View.GONE);
         section = experimentalBox(experimentalContent);
         // Keep the existing rotation preferences and picker when moving this feature out of 편의 기능.
         actionRow("전체 화면 강제 회전 설정", () -> {
@@ -1325,7 +1354,7 @@ public final class SetupActivity extends Activity {
             + "참고한 프로젝트(코드 미포함):\nColorGoogle, MiCTS, MindTrigger Assist (모두 GPL-3.0)\n\n"
             + "포함된 라이브러리:\nAndroidHiddenApiBypass 6.1 (LSPosed, Apache License 2.0)\n"
             + "Shizuku-API 13.1.5 (RikkaW, MIT License)\n\n");
-        for (String name : new String[]{"notice_hidden_api_bypass", "notice_shizuku_api"}) {
+        for (String name : new String[]{"notice_hidden_api_bypass", "notice_shizuku_api", "notice_debloat_list"}) {
             int raw = getResources().getIdentifier(name, "raw", getPackageName());
             if (raw == 0) continue;
             try (java.io.InputStream in = getResources().openRawResource(raw)) {
@@ -1928,6 +1957,10 @@ public final class SetupActivity extends Activity {
         pageScroll.scrollTo(0, 0);
         LinearLayout[] pages = {homePage, toolsPage, settingsPage, protectionPage, developerPage};
         for (int i = 0; i < pages.length; i++) pages[i].setVisibility(i == page ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (page == HOME && dismissedCleanup != null) {
+            dismissedCleanup = null;
+            refreshWarnings();
+        }
         updateAreaPreview();
     }
 
@@ -2192,6 +2225,186 @@ public final class SetupActivity extends Activity {
         adsRow.addView(installerAdsSwitch);
         section.addView(adsRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         text("OPPO 설치 프로그램의 추천·광고 페이지를 동결합니다.\nShizuku가 켜져 있으면 바로 바뀌고,\n아니면 필요한 ADB 명령을 안내합니다.", 14);
+    }
+
+    private void miniSettingsDialog() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("초소형화 설정");
+        Context ui = builder.getContext();
+        LinearLayout panel = new LinearLayout(ui);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(8), dp(24), 0);
+        Switch round = new Switch(ui);
+        round.setText("모서리 라운딩"); round.setTextSize(16);
+        round.setChecked(MiniWindow.rounded(this));
+        panel.addView(round);
+        LinearLayout roundControls = new LinearLayout(ui);
+        roundControls.setOrientation(LinearLayout.VERTICAL);
+        TextView radiusLabel = new TextView(ui);
+        radiusLabel.setTextSize(14);
+        radiusLabel.setTextColor(secondary);
+        roundControls.addView(radiusLabel);
+        SeekBar radiusSlider = new SeekBar(ui);
+        radiusSlider.setContentDescription("라운딩 반지름");
+        roundControls.addView(radiusSlider, new LinearLayout.LayoutParams(-1, dp(48)));
+        roundControls.setVisibility(round.isChecked() ? android.view.View.VISIBLE : android.view.View.GONE);
+        panel.addView(roundControls);
+        TextView sizeTitle = new TextView(ui);
+        sizeTitle.setText("초소형 화면 크기"); sizeTitle.setTextSize(16); sizeTitle.setPadding(0, dp(16), 0, 0);
+        panel.addView(sizeTitle);
+        LinearLayout controls = new LinearLayout(ui);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        String[] names = {"작게", "기본", "크게", "아주 크게"};
+        RadioGroup group = new RadioGroup(ui);
+        boolean useCustom = MiniWindow.usesCustomScale(this);
+        int selected = MiniWindow.scale(this);
+        for (int i = 0; i < MiniWindow.SCALES.length; i++) {
+            int percent = MiniWindow.SCALES[i];
+            RadioButton option = new RadioButton(ui);
+            option.setId(i + 1); option.setText(miniScaleLabel(names[i], percent));
+            option.setTextSize(16); option.setMinHeight(dp(48));
+            group.addView(option);
+            if (!useCustom && percent == selected) group.check(option.getId());
+        }
+
+        RadioButton custom = new RadioButton(ui);
+        custom.setId(MiniWindow.SCALES.length + 1);
+        custom.setText(miniScaleLabel("커스텀", MiniWindow.customScale(this)));
+        custom.setTextSize(16); custom.setMinHeight(dp(48));
+        group.addView(custom);
+        if (useCustom) group.check(custom.getId());
+        controls.addView(group);
+
+        SeekBar slider = new SeekBar(ui);
+        slider.setMin(MiniWindow.CUSTOM_MIN);
+        slider.setMax(MiniWindow.CUSTOM_MAX);
+        slider.setProgress(MiniWindow.customScale(this));
+        slider.setContentDescription("커스텀 배율");
+        slider.setEnabled(useCustom);
+        controls.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        FrameLayout stage = new FrameLayout(ui);
+        FrameLayout preview = new FrameLayout(ui);
+        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+        shape.setColor(MiniWindow.BOX_BACKGROUND);
+        preview.setBackground(shape);
+        preview.setClipToOutline(true);
+        stage.addView(preview, new FrameLayout.LayoutParams(1, 1, android.view.Gravity.CENTER));
+        android.view.View sample = new android.view.View(ui);
+        sample.setBackgroundColor(fieldColor);
+        preview.addView(sample, new FrameLayout.LayoutParams(1, 1, android.view.Gravity.CENTER));
+        TextView dimensions = new TextView(ui);
+        dimensions.setTextSize(13);
+        dimensions.setTextColor(secondary);
+        dimensions.setGravity(android.view.Gravity.CENTER);
+        int stageHeight = MiniWindow.boxHeight(MiniWindow.CUSTOM_MAX) + dp(12);
+        LinearLayout previewColumn = new LinearLayout(ui);
+        previewColumn.setOrientation(LinearLayout.VERTICAL);
+        previewColumn.addView(stage, new LinearLayout.LayoutParams(-1, stageHeight));
+        previewColumn.addView(dimensions, new LinearLayout.LayoutParams(-1, -2));
+
+        android.graphics.Rect screen = getWindowManager().getMaximumWindowMetrics().getBounds();
+        float physicalDpi = getResources().getDisplayMetrics().xdpi;
+        float[] radiusCm = {MiniWindow.cornerCm(this)};
+        Runnable redrawRounding = () -> {
+            ViewGroup.LayoutParams bounds = preview.getLayoutParams();
+            float limitCm = MiniWindow.maxCornerCm(bounds.width, bounds.height, physicalDpi);
+            float effectiveCm = Math.min(radiusCm[0], limitCm);
+            radiusSlider.setMax(Math.round(limitCm * 100f));
+            radiusSlider.setProgress(Math.round(effectiveCm * 100f));
+            radiusLabel.setText(String.format(Locale.KOREA, "라운딩 반지름  %.2f cm", effectiveCm));
+            shape.setCornerRadius(round.isChecked()
+                ? MiniWindow.cornerRadius(bounds.width, bounds.height, physicalDpi, radiusCm[0]) : 0);
+            preview.invalidateOutline();
+        };
+        Runnable redraw = () -> {
+            int percent = group.getCheckedRadioButtonId() == custom.getId()
+                ? slider.getProgress() : MiniWindow.scale(this);
+            int width = MiniWindow.boxWidth(percent);
+            int height = MiniWindow.boxHeight(percent);
+            float fit = MiniWindow.contentScale(width, height, screen.width(), screen.height());
+            preview.setLayoutParams(new FrameLayout.LayoutParams(width, height, android.view.Gravity.CENTER));
+            sample.setLayoutParams(new FrameLayout.LayoutParams(Math.max(1, Math.round(screen.width() * fit)),
+                Math.max(1, Math.round(screen.height() * fit)), android.view.Gravity.CENTER));
+            redrawRounding.run();
+            dimensions.setText("미리보기  " + width + " × " + height + "px");
+        };
+
+        group.setOnCheckedChangeListener((g, id) -> {
+            if (id == custom.getId()) MiniWindow.setCustomScale(this, slider.getProgress());
+            else if (id >= 1 && id <= MiniWindow.SCALES.length) MiniWindow.setScale(this, MiniWindow.SCALES[id - 1]);
+            slider.setEnabled(id == custom.getId());
+            redraw.run();
+        });
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+
+            @Override public void onProgressChanged(SeekBar bar, int percent, boolean fromUser) {
+                if (!fromUser) return;
+                custom.setText(miniScaleLabel("커스텀", percent));
+                if (!dragging) MiniWindow.setCustomScale(SetupActivity.this, percent);
+                redraw.run();
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                if (group.getCheckedRadioButtonId() == custom.getId())
+                    MiniWindow.setCustomScale(SetupActivity.this, bar.getProgress());
+            }
+        });
+        radiusSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+
+            @Override public void onProgressChanged(SeekBar bar, int hundredths, boolean fromUser) {
+                if (!fromUser) return;
+                radiusCm[0] = hundredths / 100f;
+                if (!dragging) MiniWindow.setCornerCm(SetupActivity.this, radiusCm[0]);
+                redrawRounding.run();
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                MiniWindow.setCornerCm(SetupActivity.this, radiusCm[0]);
+            }
+        });
+        round.setOnCheckedChangeListener((v, on) -> {
+            MiniWindow.setRounded(this, on);
+            roundControls.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
+            redrawRounding.run();
+        });
+
+        LinearLayout sizeBody = new LinearLayout(ui);
+        sizeBody.setOrientation(LinearLayout.VERTICAL);
+        sizeBody.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+        sizeBody.addView(previewColumn, new LinearLayout.LayoutParams(-1, -2));
+        int previewWidth = MiniWindow.boxWidth(MiniWindow.CUSTOM_MAX) + dp(12);
+        sizeBody.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            boolean sideBySide = r - l >= previewWidth + dp(150);
+            int orientation = sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+            if (sizeBody.getOrientation() == orientation) return;
+            sizeBody.setOrientation(orientation);
+            controls.setLayoutParams(sideBySide ? new LinearLayout.LayoutParams(0, -2, 1f)
+                : new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(sideBySide ? previewWidth : -1, -2);
+            placement.gravity = android.view.Gravity.CENTER_VERTICAL;
+            previewColumn.setLayoutParams(placement);
+        });
+        panel.addView(sizeBody);
+        redraw.run();
+        ScrollView scroll = new ScrollView(ui);
+        scroll.addView(panel);
+        builder.setView(scroll).setNegativeButton("닫기", null).show();
+    }
+
+    private CharSequence miniScaleLabel(String name, int percent) {
+        SpannableStringBuilder label = new SpannableStringBuilder(name);
+        int start = label.length();
+        label.append("  ").append(String.valueOf(percent)).append('%');
+        label.setSpan(new ForegroundColorSpan(secondary), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return label;
     }
 
     /** 전역 최대 주사율 설정. */
@@ -3418,13 +3631,16 @@ public final class SetupActivity extends Activity {
     private void finishResetSettings() {
         KeepAwakeService.stop(this);
         if (BarService.overlayMode(this)) setOverlayMode(false); // back under accessibility first
+        MiniWindow.setOn(this, false); // restores an open mini window and clears its selection
         SharedPreferences.Editor edit = preferences.edit();
         for (String key : new String[]{BarService.MODE, BarService.POWER, BarService.POWER_LOCKED, BarService.POWER_DOUBLE,
                 BarService.POWER_DOUBLE_TARGET, BarService.POWER_DOUBLE_LABEL, BarService.TOUCH_APPS_ON, BarService.TOUCH_APPS,
                 BarService.POWER_TARGET, BarService.POWER_TARGET_LABEL, BarService.BRIDGE_DOUBLE, BarService.BRIDGE_TARGET, BarService.BRIDGE_TARGET_LABEL,
                 BarService.TOUCH_BAR_LOG, BarService.TOUCH_TAP_REPLAY, BarService.ROTATION_FORCE, BarService.ROTATION_APPS, BootRecovery.OPTION, BootRecovery.TEMP_OPTION, MainActivity.TARGET_COMPONENT, MainActivity.TARGET_LABEL,
                 DrawerActivity.ACTION, TouchArea.HOLD_KEY, TouchArea.SETTLE_KEY, Alerts.ISLAND, Alerts.LOG, Alerts.UPDATE, Alerts.ACCESSIBILITY,
-                UPDATE_AUTO, UPDATE_BETA, COMPACT, PROTECTION_MENU, DEVELOPER_MENU, TouchAppsActivity.SHOW_SYSTEM, "show_area", "show_recent"})
+                UPDATE_AUTO, UPDATE_BETA, COMPACT, PROTECTION_MENU, DEVELOPER_MENU, MiniWindow.OPTION, MiniWindow.ROUND, MiniWindow.SCALE,
+                MiniWindow.ROUND_CM, MiniWindow.CUSTOM_SCALE, TouchAppsActivity.SHOW_SYSTEM,
+                TouchAppsActivity.DEBLOAT_SHOW_SYSTEM, "show_area", "show_recent"})
             edit.remove(key);
         for (boolean landscape : new boolean[]{false, true})
             for (String field : TouchArea.FIELDS) edit.remove(TouchArea.key(landscape, field));
@@ -3623,18 +3839,21 @@ public final class SetupActivity extends Activity {
     }
 
     private static final String RECENT_LOCKED_AT = "recent_locked_at";
+    private record CleanupEvent(StatusPolicy.Cleanup cause, long timestamp, int pid) {}
+    private CleanupEvent dismissedCleanup;
 
     /** Only the newest exit counts. A later lock confirmation clears the Clear All reminder. */
-    private StatusPolicy.Cleanup latestCleanup() {
+    private CleanupEvent latestCleanup() {
         try {
             for (android.app.ApplicationExitInfo exit : getSystemService(ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 1)) {
                 StatusPolicy.Cleanup cleanup = StatusPolicy.cleanup(exit.getReason(), exit.getDescription());
+                if (cleanup == StatusPolicy.Cleanup.NONE) return null;
                 if (cleanup == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL && exit.getTimestamp() <= preferences.getLong(RECENT_LOCKED_AT, 0))
-                    return StatusPolicy.Cleanup.NONE;
-                return cleanup;
+                    return null;
+                return new CleanupEvent(cleanup, exit.getTimestamp(), exit.getPid());
             }
         } catch (RuntimeException unavailable) { }
-        return StatusPolicy.Cleanup.NONE;
+        return null;
     }
 
     /** Recents-lock guide in progress: the "최근 앱에 표시" state to restore afterwards (null: none). */
@@ -3754,14 +3973,10 @@ public final class SetupActivity extends Activity {
             warn("관련 실행에서 Google이 막혔습니다", "Gemini가 늦게 열리거나 열리지 않을 수 있습니다.\n눌러서 관련 실행에서 Google을 켜주세요.", this::relatedStartPrompt);
         else if (relatedConfirmed == 0 && relatedStarted == 0)
             warn("관련 실행에서 Google이 켜져 있는지 확인해주세요", "꺼져 있으면 Gemini가 늦게 열릴 수 있습니다.\n앱이 이 설정을 직접 읽을 수 없어 한 번 확인이 필요합니다.", this::relatedStartPrompt);
-        StatusPolicy.Cleanup cleanup = latestCleanup();
-        if (cleanup == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL)
-            // Re-approval only matters when an option reads device logs (ColorOS bar, power button).
-            warn("최근 앱 정리로 앱이 종료되었습니다", (BarService.logsWanted(this) ? "기기 로그를 다시 승인해야 합니다.\n" : "") + "최근 앱에서 이 앱 카드를 잠가 두면 막을 수 있습니다.\n눌러서 방법 보기", this::recentLockPrompt);
-        else if (cleanup == StatusPolicy.Cleanup.SYSTEM)
-            warn("ColorOS가 앱을 강제로 정리하였습니다.", "현재 이 문제에 대해서 조치 중입니다.", null);
-        else if (cleanup == StatusPolicy.Cleanup.RECENTS_CARD)
-            warn("최근 앱 카드가 제거되었습니다", "종료를 요청한 주체는 확인할 수 없습니다.", null);
+        CleanupEvent cleanup = latestCleanup();
+        if (cleanup != null) {
+            if (!cleanup.equals(dismissedCleanup)) warnCleanup(cleanup);
+        }
         // ColorOS keeps the lock list unreadable to apps, so remind users until they confirm the lock.
         else if (preferences.getLong(RECENT_LOCKED_AT, 0) == 0)
             warn("최근 앱에서 이 앱이 잠겨 있지 않을 수 있습니다", "잠그지 않으면 '모두 닫기' 때 앱이 종료됩니다.\n눌러서 최근 앱에서 잠그기", this::recentLockPrompt);
@@ -3769,6 +3984,25 @@ public final class SetupActivity extends Activity {
     }
 
     private void warn(String head, String detail, Runnable fix) {
+        warn(head, detail, fix, null);
+    }
+
+    private void warnCleanup(CleanupEvent event) {
+        String when = "발생 시각  " + android.text.format.DateFormat.format("MM-dd HH:mm:ss", event.timestamp());
+        switch (event.cause()) {
+            case RECENTS_CLEAR_ALL -> {
+                String approval = BarService.logsWanted(this) ? "\n기기 로그를 다시 승인해야 합니다." : "";
+                warn("최근 앱 정리로 앱이 종료되었습니다", when + approval
+                    + "\n최근 앱에서 이 앱 카드를 잠가 두면 ‘모두 닫기’의 영향을 줄일 수 있습니다.\n눌러서 방법 보기",
+                    this::recentLockPrompt, event);
+            }
+            case RECENTS_CARD -> warn("ColorOS의 최근 앱 카드 정리로 앱이 종료되었습니다", when, null, event);
+            case SYSTEM -> warn("ColorOS가 앱을 강제로 정리했습니다", when + "\n현재 이 문제에 대해서 조치 중입니다.", null, event);
+            case NONE -> { }
+        }
+    }
+
+    private void warn(String head, String detail, Runnable fix, CleanupEvent dismissible) {
         TextView view = phrase(new TextView(this));
         SpannableStringBuilder text = new SpannableStringBuilder();
         span(text, "⚠ " + head, new AbsoluteSizeSpan(16, true), new StyleSpan(android.graphics.Typeface.BOLD));
@@ -3777,8 +4011,26 @@ public final class SetupActivity extends Activity {
         view.setLineSpacing(dp(2), 1f);
         view.setPadding(0, dp(10), 0, dp(10));
         if (fix != null) view.setOnClickListener(v -> fix.run());
+        android.view.View warning = view;
+        if (dismissible != null) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.addView(view, new LinearLayout.LayoutParams(0, -2, 1f));
+            Button button = phrase(new Button(this, null, android.R.attr.borderlessButtonStyle));
+            button.setText("확인");
+            button.setOnClickListener(v -> {
+                int index = warnings.indexOfChild(row);
+                if (index < 0) return;
+                dismissedCleanup = dismissible;
+                warnings.removeView(row);
+                if (index > 0) warnings.removeViewAt(index - 1);
+                if (warnings.getChildCount() == 0) warnings.setVisibility(android.view.View.GONE);
+            });
+            row.addView(button, new LinearLayout.LayoutParams(-2, -2));
+            warning = row;
+        }
         if (warnings.getChildCount() > 0) divider(warnings);
-        warnings.addView(view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        warnings.addView(warning, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     /**
@@ -3864,7 +4116,8 @@ public final class SetupActivity extends Activity {
         else if (confirmed > 0) row.add("관련 실행", true, "켜짐");
         else if (started > 0) row.add("관련 실행", true, "막힘 없음");
         else row.add("관련 실행", false, "확인 불가");
-        if (latestCleanup() == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL) row.add("최근 앱 잠금", false, "확인 필요");
+        CleanupEvent latestExit = latestCleanup();
+        if (latestExit != null && latestExit.cause() == StatusPolicy.Cleanup.RECENTS_CLEAR_ALL) row.add("최근 앱 잠금", false, "확인 필요");
         else if (preferences.getLong(RECENT_LOCKED_AT, 0) != 0) row.add("최근 앱 잠금", true, "잠금");
         else row.add("최근 앱 잠금", false, "확인 불가");
 
@@ -4201,6 +4454,7 @@ public final class SetupActivity extends Activity {
 
     @Override public void onResume() {
         super.onResume();
+        dismissedCleanup = null;
         areaPreviewResumed = true;
         BootRecovery.resume(this);
         Alerts.scheduleAccessibilityCheck(this, false);
@@ -4214,6 +4468,8 @@ public final class SetupActivity extends Activity {
             bootSwitch.setChecked(BootRecovery.active(this));
             powerSwitch.setChecked(BarService.power(this));
             overlaySwitch.setChecked(BarService.overlayMode(this));
+            miniSwitch.setChecked(MiniWindow.on(this));
+            miniSettingsRow.setVisibility(MiniWindow.on(this) ? android.view.View.VISIBLE : android.view.View.GONE);
             if (installerAdsSwitch != null && installerAdsSwitch.isEnabled()) // changed from a computer meanwhile
                 installerAdsSwitch.setChecked(Tweaks.packageFrozen(this, Tweaks.INSTALLER_PAGE));
         } finally { syncing = false; }
