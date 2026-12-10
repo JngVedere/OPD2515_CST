@@ -2,6 +2,7 @@ package dev.padhelper.fastcts;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -18,9 +19,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Per-user suspend/disable/enable and the offline Universal Debloat List package classifications. */
+/** Per-user suspend/disable/uninstall/reinstall and offline Universal Debloat List package classifications. */
 final class Debloat {
     private static final int PER_USER_RANGE = 100_000;
+    private static final String REMOVED_PREFS = "debloat_removed";
 
     enum Level {
         RECOMMENDED("추천", 0xFFCFF09A),
@@ -37,6 +39,11 @@ final class Debloat {
             this.badgeColor = badgeColor;
         }
     }
+
+    /** Display order for filter chips: 추천 / 전문가 / 주의 / 위험 / 미분류. */
+    static final Level[] FILTER_ORDER = {
+        Level.RECOMMENDED, Level.EXPERT, Level.ADVANCED, Level.UNSAFE, Level.UNKNOWN
+    };
 
     record Entry(Level level, String description) {}
     static final Entry UNKNOWN = new Entry(Level.UNKNOWN, "");
@@ -79,16 +86,40 @@ final class Debloat {
             || name.equals(home) || name.equals("com.android.systemui") || name.equals("com.android.settings");
     }
 
-    /** Disabled wins over suspended (an app can be both). */
-    enum State { ACTIVE, SUSPENDED, DISABLED }
+    /** Precedence: UNINSTALLED > DISABLED > SUSPENDED > ACTIVE. */
+    enum State { ACTIVE, SUSPENDED, DISABLED, UNINSTALLED }
+
+    enum Action {
+        SUSPEND("일시중지"),
+        DISABLE("비활성화"),
+        UNINSTALL("제거"),
+        UNSUSPEND("사용 재개"),
+        ENABLE("활성화"),
+        REINSTALL("다시 설치");
+
+        final String label;
+        Action(String label) { this.label = label; }
+    }
 
     static State state(ApplicationInfo info) {
+        if ((info.flags & ApplicationInfo.FLAG_INSTALLED) == 0) return State.UNINSTALLED;
         if (!info.enabled) return State.DISABLED;
         return (info.flags & ApplicationInfo.FLAG_SUSPENDED) != 0 ? State.SUSPENDED : State.ACTIVE;
     }
 
-    /** state: DISABLED (verified) or SUSPENDED (fallback verified); note may be empty. */
+    /** Verified resulting state and optional human-readable note. */
     record Result(State state, String note) {}
+
+    /** Suspend only (never disables or uninstalls). */
+    static Result suspend(Context context, String name) throws IOException {
+        State before = state(info(context, name));
+        if (before == State.SUSPENDED) return new Result(State.SUSPENDED, "이미 일시중지되어 있습니다.");
+        if (before == State.DISABLED) return new Result(State.DISABLED, "이미 비활성화되어 있습니다.");
+        tryPm("suspend", name);
+        State after = state(info(context, name));
+        if (after == State.SUSPENDED) return new Result(State.SUSPENDED, "");
+        throw new IOException("일시중지가 적용되지 않았습니다.");
+    }
 
     /**
      * Suspend first, then disable-user (device, OPD2515: ColorOS refuses disable-user for "protect" apps such as
@@ -126,6 +157,67 @@ final class Debloat {
         throw new IOException("일시중지와 비활성화가 적용되지 않았습니다.");
     }
 
+    /**
+     * Cascade requested by the user: suspend -> disable-user -> uninstall (-k --user).
+     * Reports whichever strongest state actually took effect (UNINSTALLED > DISABLED > SUSPENDED).
+     */
+    static Result uninstall(Context context, String name, String label) throws IOException {
+        ApplicationInfo beforeInfo = findInfo(context, name);
+        if (beforeInfo == null || state(beforeInfo) == State.UNINSTALLED) {
+            return new Result(State.UNINSTALLED, "이미 제거되어 있습니다.");
+        }
+        State before = state(beforeInfo);
+        boolean ours = false;
+        if (before == State.ACTIVE) {
+            tryPm("suspend", name);
+            ApplicationInfo mid = findInfo(context, name);
+            ours = mid != null && state(mid) == State.SUSPENDED;
+        }
+        ApplicationInfo midInfo = findInfo(context, name);
+        if (midInfo != null && state(midInfo) != State.DISABLED && state(midInfo) != State.UNINSTALLED) {
+            tryPm("disable-user", name);
+        }
+        tryUninstall(name);
+        ApplicationInfo afterInfo = findInfo(context, name);
+        if (afterInfo == null || state(afterInfo) == State.UNINSTALLED) {
+            rememberRemoved(context, name, label == null || label.isEmpty() ? name : label);
+            return new Result(State.UNINSTALLED, afterInfo != null
+                ? "'제거됨' 탭에서 다시 설치할 수 있습니다."
+                : "일반 설치 앱으로 제거되었습니다. 다시 쓰려면 스토어나 APK로 설치해주세요.");
+        }
+        State after = state(afterInfo);
+        if (after == State.DISABLED) {
+            if (ours) tryPm("unsuspend", name);
+            return new Result(State.DISABLED, "제거할 수 없어 비활성화 상태로 유지합니다.");
+        }
+        if (after == State.SUSPENDED) {
+            return new Result(State.SUSPENDED, "제거와 비활성화를 할 수 없어 일시중지 상태로 유지합니다.");
+        }
+        throw new IOException("일시중지·비활성화·제거가 모두 적용되지 않았습니다.");
+    }
+
+    /** Reinstalls a per-user uninstalled system app via install-existing and restores it to ACTIVE. */
+    static Result reinstall(Context context, String name) throws IOException {
+        tryInstallExisting(name);
+        ApplicationInfo afterInfo = findInfo(context, name);
+        if (afterInfo == null || state(afterInfo) == State.UNINSTALLED) {
+            throw new IOException("다시 설치하지 못했습니다. 기기에 기본 포함된 시스템 앱만 복원할 수 있습니다.");
+        }
+        if (!afterInfo.enabled) tryPm("enable", name);
+        if ((afterInfo.flags & ApplicationInfo.FLAG_SUSPENDED) != 0) tryPm("unsuspend", name);
+        afterInfo = findInfo(context, name);
+        State finalState = afterInfo == null ? State.UNINSTALLED : state(afterInfo);
+        if (finalState == State.UNINSTALLED) throw new IOException("다시 설치 상태를 확인하지 못했습니다.");
+        forgetRemoved(context, name);
+        String note = switch (finalState) {
+            case ACTIVE -> "";
+            case SUSPENDED -> "다시 설치했으나 일시중지 상태가 남아 있습니다. '일시중지' 탭에서 사용 재개해주세요.";
+            case DISABLED -> "다시 설치했으나 비활성화 상태가 남아 있습니다. '비활성화' 탭에서 활성화해주세요.";
+            case UNINSTALLED -> "";
+        };
+        return new Result(finalState, note);
+    }
+
     /** pm enable; returns the verified state (SUSPENDED when an earlier suspension remains). */
     static State enable(Context context, String name) throws IOException {
         tryPm("enable", name);
@@ -142,11 +234,42 @@ final class Debloat {
         return state(info);
     }
 
+    static void rememberRemoved(Context context, String pkg, String label) {
+        context.getSharedPreferences(REMOVED_PREFS, Context.MODE_PRIVATE).edit().putString(pkg, label).apply();
+    }
+
+    static void forgetRemoved(Context context, String pkg) {
+        context.getSharedPreferences(REMOVED_PREFS, Context.MODE_PRIVATE).edit().remove(pkg).apply();
+    }
+
+    static Map<String, String> removedApps(Context context) {
+        Map<String, String> out = new HashMap<>();
+        for (Map.Entry<String, ?> entry : context.getSharedPreferences(REMOVED_PREFS, Context.MODE_PRIVATE).getAll().entrySet()) {
+            if (entry.getValue() instanceof String label) out.put(entry.getKey(), label);
+        }
+        return out;
+    }
+
     private static ApplicationInfo info(Context context, String name) throws IOException {
         try {
-            return context.getPackageManager().getApplicationInfo(name, PackageManager.MATCH_DISABLED_COMPONENTS);
+            ApplicationInfo found = context.getPackageManager().getApplicationInfo(name, PackageManager.MATCH_DISABLED_COMPONENTS);
+            if ((found.flags & ApplicationInfo.FLAG_INSTALLED) == 0) {
+                throw new IOException("현재 사용자에 설치된 앱을 찾지 못했습니다.");
+            }
+            return found;
         } catch (PackageManager.NameNotFoundException missing) {
             throw new IOException("현재 사용자에 설치된 앱을 찾지 못했습니다.", missing);
+        } catch (RuntimeException unavailable) {
+            throw new IOException("앱 상태를 확인하지 못했습니다.", unavailable);
+        }
+    }
+
+    private static ApplicationInfo findInfo(Context context, String name) throws IOException {
+        try {
+            return context.getPackageManager().getApplicationInfo(
+                name, PackageManager.MATCH_DISABLED_COMPONENTS | PackageManager.MATCH_UNINSTALLED_PACKAGES);
+        } catch (PackageManager.NameNotFoundException missing) {
+            return null;
         } catch (RuntimeException unavailable) {
             throw new IOException("앱 상태를 확인하지 못했습니다.", unavailable);
         }
@@ -155,14 +278,38 @@ final class Debloat {
     /** Wall-clock limit covering the remote start and exit. */
     private static final long PM_TIMEOUT_MS = 15_000;
 
+    private static String userId() {
+        return String.valueOf(Process.myUid() / PER_USER_RANGE);
+    }
+
     /** Fixed arguments; --user selects the profile this app listed. The caller verifies the result. */
     private static void tryPm(String verb, String name) throws ShizukuSetup.TimedCommandUnavailable {
         try {
-            ShizukuSetup.runTimed(PM_TIMEOUT_MS, "pm", verb, "--user", String.valueOf(Process.myUid() / PER_USER_RANGE), name);
+            ShizukuSetup.runTimed(PM_TIMEOUT_MS, "pm", verb, "--user", userId(), name);
         } catch (ShizukuSetup.TimedCommandUnavailable unavailable) {
             throw unavailable;
         } catch (IOException refused) {
             Log.w("PadDebloat", "pm " + verb + " " + name + " failed", refused);
+        }
+    }
+
+    private static void tryUninstall(String name) throws ShizukuSetup.TimedCommandUnavailable {
+        try {
+            ShizukuSetup.runTimed(PM_TIMEOUT_MS, "pm", "uninstall", "-k", "--user", userId(), name);
+        } catch (ShizukuSetup.TimedCommandUnavailable unavailable) {
+            throw unavailable;
+        } catch (IOException refused) {
+            Log.w("PadDebloat", "pm uninstall " + name + " failed", refused);
+        }
+    }
+
+    private static void tryInstallExisting(String name) throws ShizukuSetup.TimedCommandUnavailable {
+        try {
+            ShizukuSetup.runTimed(PM_TIMEOUT_MS, "cmd", "package", "install-existing", "--user", userId(), name);
+        } catch (ShizukuSetup.TimedCommandUnavailable unavailable) {
+            throw unavailable;
+        } catch (IOException refused) {
+            Log.w("PadDebloat", "install-existing " + name + " failed", refused);
         }
     }
 }

@@ -144,6 +144,7 @@ adb shell dumpsys deviceidle whitelist "+$pkg" | Out-Null
 
 adb shell cmd appops set --user $user $pkg RUN_IN_BACKGROUND allow
 adb shell cmd appops set --user $user $pkg RUN_ANY_IN_BACKGROUND allow
+adb shell cmd appops set --user $user $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore
 
 adb shell am start -W --user $user -n "$pkg/.SetupActivity" | Out-Null
 
@@ -251,6 +252,11 @@ $results = @(
             (Read-Adb shell cmd appops get --user $user $pkg $op) `
                 -match "(?m)\b$($op):\s*allow\b"
         }
+    }
+
+    Test-Setup "AUTO_REVOKE_PERMISSIONS_IF_UNUSED" {
+        (Read-Adb shell cmd appops get --user $user $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED) `
+            -match "(?m)\bAUTO_REVOKE_PERMISSIONS_IF_UNUSED:\s*ignore\b"
     }
 
     Test-Setup "Battery whitelist" {

@@ -34,9 +34,10 @@ public final class SetupActivity extends Activity {
     /** Theme primary text colour with its disabled state, so a disabled slider label looks disabled. */
     private android.content.res.ColorStateList primary;
     private LinearLayout body, warnings, updateBanner, statusCard;
-    private LinearLayout homePage, toolsPage, protectionPage, developerPage, settingsPage, navTabs;
+    private LinearLayout homePage, toolsPage, protectionPage, advancedPage, developerPage, settingsPage, navTabs;
     private ShellSession shellSession;
     private ShellPanel shellPanel;
+    private HiddenOptionsPanel hiddenOptionsPanel;
     /** Floating tab pill: the sliding recessed well (navWell) under a row of icon tabs (navTabs). */
     private android.widget.FrameLayout navBar;
     private android.view.View navWell;
@@ -48,10 +49,11 @@ public final class SetupActivity extends Activity {
     private boolean permissionWarning;
     private static final String TAB_PAGE = "tab_page";
     /** Stable page IDs: keep the existing saved settings page ID when the optional tab is inserted. */
-    private static final int HOME = 0, TOOLS = 1, SETTINGS = 2, PROTECTION = 3, DEVELOPER = 4, PAGES = 5;
+    private static final int HOME = 0, TOOLS = 1, SETTINGS = 2, PROTECTION = 3, DEVELOPER = 4, ADVANCED = 5, PAGES = 6;
     private static final String PROTECTION_MENU = "protection_menu";
     private static final String DEVELOPER_MENU = "developer_menu";
-    private int[] pageOrder = {HOME, TOOLS, SETTINGS};
+    private static final String ADVANCED_MENU = "advanced_menu";
+    private int[] pageOrder = {HOME, TOOLS, PROTECTION, SETTINGS};
     private Switch autoUpdateSwitch;
     /** Where text/toggle/button add views: body, or the current settings card opened by section(). */
     private LinearLayout section;
@@ -186,6 +188,9 @@ public final class SetupActivity extends Activity {
         protectionPage = new LinearLayout(this);
         protectionPage.setOrientation(LinearLayout.VERTICAL);
         protectionPage.setPadding(pad, pad, pad, dp(120));
+        advancedPage = new LinearLayout(this);
+        advancedPage.setOrientation(LinearLayout.VERTICAL);
+        advancedPage.setPadding(pad, pad, pad, dp(120));
         developerPage = new LinearLayout(this);
         developerPage.setOrientation(LinearLayout.VERTICAL);
         developerPage.setPadding(pad, pad, pad, dp(120));
@@ -197,6 +202,7 @@ public final class SetupActivity extends Activity {
         pages.addView(homePage);
         pages.addView(toolsPage);
         pages.addView(protectionPage);
+        pages.addView(advancedPage);
         pages.addView(developerPage);
         pages.addView(settingsPage);
         pageScroll = new ScrollView(this);
@@ -567,6 +573,20 @@ public final class SetupActivity extends Activity {
             + "처음 한 번은 '출처를 알 수 없는 앱 설치'를 허용해야 합니다.\n"
             + "업데이트 후에는 기기 로그 승인을 다시 해야 합니다.\n"
             + "기기 정보를 외부로 보내지 않습니다.", 14);
+        section("추가 메뉴");
+        toggle("고급 설정 메뉴 추가", preferences.getBoolean(ADVANCED_MENU, false), (view, checked) -> {
+            if (syncing) return;
+            preferences.edit().putBoolean(ADVANCED_MENU, checked).apply();
+            updateOptionalMenus();
+        });
+        text("켜면 하단 메뉴에 숨겨진 상세 옵션을 설정할 수 있는 '고급 설정' 메뉴가 표시됩니다.", 14);
+        divider(section);
+        toggle("명령어 메뉴 추가", preferences.getBoolean(DEVELOPER_MENU, false), (view, checked) -> {
+            if (syncing) return;
+            preferences.edit().putBoolean(DEVELOPER_MENU, checked).apply();
+            updateOptionalMenus();
+        }, row -> row.addView(adbBadge(null)));
+        text("켜면 하단 메뉴에 셸 명령을 실행할 수 있는 '명령어' 메뉴가 표시됩니다.", 14);
         section("초기화");
         button("모든 설정 초기화", this::resetPrompt);
         text("권한과 기기 로그 승인은 그대로 두고, 설정만 처음 상태로 되돌립니다.", 14);
@@ -583,14 +603,12 @@ public final class SetupActivity extends Activity {
         body = protectionPage;
         section = body;
         pageTitle("보호");
-        section("개인정보");
-        actionRow("광고 추적", () -> {
-            Intent intent = new Intent("oplus.intent.action.settings.OAID_MAIN").setPackage("com.android.settings");
-            if (!Tweaks.start(this, intent))
-                Toast.makeText(this, "이 기기에서는 광고 추적 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
-        });
-        section("앱 관리");
-        actionRow("디블로트", true, () -> choose(TouchAppsActivity.PICK_DEBLOAT));
+        buildProtection();
+        body = advancedPage;
+        section = body;
+        pageTitle("고급 설정");
+        hiddenOptionsPanel = new HiddenOptionsPanel(this);
+        advancedPage.addView(hiddenOptionsPanel.view, new LinearLayout.LayoutParams(-1, -2));
         body = developerPage;
         section = body;
         pageTitle("명령어");
@@ -751,8 +769,7 @@ public final class SetupActivity extends Activity {
      * replacing the one 고급 card.
      */
     private void buildAdvanced() {
-        buildConvenience();
-        buildSystemSettings();
+        buildToolCategories();
         // 실험적 기능: collapsed on every open (user request).
         // One red box per option, so every risk sits next to its own switch.
         section("실험적 기능");
@@ -779,20 +796,6 @@ public final class SetupActivity extends Activity {
             experimentalContent.setVisibility(experimentalContent.getVisibility() == android.view.View.VISIBLE ? android.view.View.GONE : android.view.View.VISIBLE);
             showExperimental.run();
         });
-        section = experimentalBox(experimentalContent);
-        toggle("'보호' 메뉴 활성화하기", preferences.getBoolean(PROTECTION_MENU, false), (view, checked) -> {
-            if (syncing) return;
-            preferences.edit().putBoolean(PROTECTION_MENU, checked).apply();
-            updateOptionalMenus();
-        });
-        text("켜면 하단 메뉴의 도구와 설정 사이에 보호 메뉴가 표시됩니다.", 14);
-        section = experimentalBox(experimentalContent);
-        toggle("'명령어' 메뉴 활성화하기", preferences.getBoolean(DEVELOPER_MENU, false), (view, checked) -> {
-            if (syncing) return;
-            preferences.edit().putBoolean(DEVELOPER_MENU, checked).apply();
-            updateOptionalMenus();
-        }, row -> row.addView(adbBadge(null)));
-        text("켜면 하단 메뉴의 설정 앞에 명령어 메뉴가 표시됩니다.", 14);
         section = experimentalBox(experimentalContent);
         miniSwitch = toggle("앱 선택에 '지금 앱 초소형화 하기' 추가", MiniWindow.on(this), (view, checked) -> {
             if (syncing) return;
@@ -1375,7 +1378,7 @@ public final class SetupActivity extends Activity {
      * added from the quick settings edit screen, or with each tile's 바로 추가 here (addTile); the app never asks by itself.
      */
     private void showTiles() {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("편의 기능 타일");
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("빠른 설정 타일 안내");
         LinearLayout panel = new LinearLayout(builder.getContext());
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(24), dp(8), dp(24), 0);
@@ -1500,7 +1503,10 @@ public final class SetupActivity extends Activity {
         rikka.shizuku.Shizuku.OnBinderReceivedListener received = refresh::run;
         rikka.shizuku.Shizuku.OnBinderDeadListener dead = refresh::run;
         rikka.shizuku.Shizuku.OnRequestPermissionResultListener result = (code, granted) -> {
-            if (code == ShizukuSetup.PERMISSION_REQUEST) refresh.run();
+            if (code == ShizukuSetup.PERMISSION_REQUEST) {
+                if (granted == PackageManager.PERMISSION_GRANTED) ShizukuSetup.ensureAutoRevokeExempt(this);
+                refresh.run();
+            }
         };
         try {
             rikka.shizuku.Shizuku.addBinderReceivedListener(received, main);
@@ -1778,6 +1784,8 @@ public final class SetupActivity extends Activity {
         tabs[TOOLS] = navItem("도구", "ic_nav_tools", TOOLS);
         tabs[PROTECTION] = navItem("보호", "ic_nav_protection", PROTECTION);
         tabs[PROTECTION].setVisibility(pageIndex(PROTECTION) >= 0 ? android.view.View.VISIBLE : android.view.View.GONE);
+        tabs[ADVANCED] = navItem("고급 설정", "ic_nav_advanced", ADVANCED);
+        tabs[ADVANCED].setVisibility(pageIndex(ADVANCED) >= 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         tabs[DEVELOPER] = navItem("명령어", "ic_nav_developer", DEVELOPER);
         tabs[DEVELOPER].setVisibility(pageIndex(DEVELOPER) >= 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         tabs[SETTINGS] = settingsTab = navItem("설정", "ic_nav_settings", SETTINGS);
@@ -1832,12 +1840,12 @@ public final class SetupActivity extends Activity {
     private int currentPage;
 
     private int[] navigationOrder() {
-        boolean protection = preferences.getBoolean(PROTECTION_MENU, false);
+        boolean advanced = preferences.getBoolean(ADVANCED_MENU, false);
         boolean developer = preferences.getBoolean(DEVELOPER_MENU, false);
-        if (protection && developer) return new int[]{HOME, TOOLS, PROTECTION, DEVELOPER, SETTINGS};
-        if (protection) return new int[]{HOME, TOOLS, PROTECTION, SETTINGS};
-        if (developer) return new int[]{HOME, TOOLS, DEVELOPER, SETTINGS};
-        return new int[]{HOME, TOOLS, SETTINGS};
+        if (advanced && developer) return new int[]{HOME, TOOLS, PROTECTION, ADVANCED, DEVELOPER, SETTINGS};
+        if (advanced) return new int[]{HOME, TOOLS, PROTECTION, ADVANCED, SETTINGS};
+        if (developer) return new int[]{HOME, TOOLS, PROTECTION, DEVELOPER, SETTINGS};
+        return new int[]{HOME, TOOLS, PROTECTION, SETTINGS};
     }
 
     private int navigationTabWidth() {
@@ -1856,7 +1864,7 @@ public final class SetupActivity extends Activity {
     private void updateOptionalMenus() {
         if (!preferences.getBoolean(DEVELOPER_MENU, false) && shellSession != null) shellSession.stop();
         pageOrder = navigationOrder();
-        for (int page : new int[]{PROTECTION, DEVELOPER})
+        for (int page : new int[]{PROTECTION, ADVANCED, DEVELOPER})
             tabs[page].setVisibility(pageIndex(page) >= 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         navTabWidth = navigationTabWidth();
         navWell.getLayoutParams().width = navTabWidth;
@@ -1955,8 +1963,9 @@ public final class SetupActivity extends Activity {
     private void applyPage(int page) {
         if (page != DEVELOPER && shellPanel != null) shellPanel.leave();
         pageScroll.scrollTo(0, 0);
-        LinearLayout[] pages = {homePage, toolsPage, settingsPage, protectionPage, developerPage};
+        LinearLayout[] pages = {homePage, toolsPage, settingsPage, protectionPage, developerPage, advancedPage};
         for (int i = 0; i < pages.length; i++) pages[i].setVisibility(i == page ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (page == ADVANCED && hiddenOptionsPanel != null) hiddenOptionsPanel.refresh();
         if (page == HOME && dismissedCleanup != null) {
             dismissedCleanup = null;
             refreshWarnings();
@@ -2102,6 +2111,7 @@ public final class SetupActivity extends Activity {
     @Override public Object onRetainNonConfigurationInstance() { return shellSession; }
 
     @Override protected void onDestroy() {
+        if (hiddenOptionsPanel != null) hiddenOptionsPanel.destroy();
         if (shellPanel != null) shellPanel.stop();
         if (shellSession != null && !isChangingConfigurations()) shellSession.stop();
         if (shizukuCleanup != null) { shizukuCleanup.run(); shizukuCleanup = null; } // no listener outlives the screen
@@ -2129,15 +2139,24 @@ public final class SetupActivity extends Activity {
     // --- 편의 기능 / 시스템 설정 (Tweaks) -------------------------------------------------------------------------------------
 
     /** 편의 기능 (user request: its own section, was part of 고급): settings this app changes itself. */
-    private void buildConvenience() {
-        section("편의 기능");
-        // The tile guide (was a "TIP" beside the heading) as the first row (user request): a locked-on switch (looks fixed),
-        // disabled so it never moves; the row opens the guide. Gray lines between items (user request), as in 시스템 설정.
+    private void buildToolCategories() {
+        section("화면 · 디스플레이");
+        actionRow("화면 더 어둡게", () -> openPage("com.android.settings.Settings$ReduceBrightColorsSettingsActivity"));
+        divider(section);
+        actionRow("전역 최대 주사율 설정", this::refreshRateDialog);
+        divider(section);
+        actionRow("애니메이션 배율", this::animationScaleDialog);
+        divider(section);
+        toggle("자동 회전 제안 끄기", !Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true),
+            (view, checked) -> tweakSecure(view, Tweaks.ROTATION_SUGGESTIONS, !checked, checked));
+        text("화면을 돌렸을 때 모서리에 뜨는 회전 버튼을 숨깁니다.\n보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", 14);
+
+        section("상태바 · 빠른 실행");
         LinearLayout tilesRow = new LinearLayout(this);
         tilesRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
         tilesRow.setMinimumHeight(dp(56));
         TextView tilesName = phrase(new TextView(this));
-        tilesName.setText("편의 기능 타일"); tilesName.setTextSize(18);
+        tilesName.setText("빠른 설정 타일 안내"); tilesName.setTextSize(18);
         Switch tilesLock = phrase(new Switch(this));
         tilesLock.setChecked(true);
         tilesLock.setEnabled(false);
@@ -2147,52 +2166,17 @@ public final class SetupActivity extends Activity {
         tilesRow.setOnClickListener(v -> showTiles());
         section.addView(tilesRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         divider(section);
-        text("시스템 설정 일부를 바로 바꿉니다.\n켠 기능은 끄면 원래대로 돌아갑니다.\n보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", 14);
-        toggle("자동 회전 제안 끄기", !Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true),
-            (view, checked) -> tweakSecure(view, Tweaks.ROTATION_SUGGESTIONS, !checked, checked));
-        text("화면을 돌렸을 때 모서리에 뜨는 회전 버튼을 숨깁니다.", 14);
-        divider(section);
         toggle("시계에 초 표시", Tweaks.secureOn(this, Tweaks.CLOCK_SECONDS, false),
             (view, checked) -> tweakSecure(view, Tweaks.CLOCK_SECONDS, checked, checked));
-        divider(section);
-        actionRow("플래시 알림", () -> openPage("com.android.settings.Settings$FlashNotificationsActivity"));
-        divider(section);
-        // A row into the system page (user request): it has the switch and the intensity, so the app writes nothing.
-        actionRow("화면 더 어둡게", () -> openPage("com.android.settings.Settings$ReduceBrightColorsSettingsActivity"));
-        divider(section);
-        actionRow("애니메이션 배율", this::animationScaleDialog);
-        divider(section);
-        actionRow("기기 이름 변경", false, "네트워크 연결 없이 기기 이름을 변경합니다.\n검열을 우회하여 기기 이름 설정이 가능합니다.", this::renameDevice);
-        text("온라인 인증 없이 기기 이름을 바꿉니다.\n블루투스와 핫스팟 이름도 함께 바뀝니다.", 14);
-        divider(section);
-        actionRow("전역 최대 주사율 설정", this::refreshRateDialog);
-    }
-
-    /** 시스템 설정 (user request: its own section): shortcuts into system pages, some of them hidden. */
-    private void buildSystemSettings() {
-        section("시스템 설정");
-        text("숨겨져 있거나 찾기 어려운 시스템 설정 화면을 바로 엽니다.", 14);
-        // A gray line between items (user request), none above the first; a sub-item stays with its parent.
-        // Notification access list (Android's "기기 및 앱 알림"); a public action, so no class name is needed.
-        actionRow("기기 및 앱 알림", false, "일부 앱은 해당 권한을 통해 알림을 표시합니다.", () -> {
-            if (!Tweaks.start(this, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
-                Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
-        });
-        divider(section);
-        // The all-apps overlay list (user request); without a package Uri the action opens the list, not one app.
-        actionRow("다른 앱 위에 표시 설정", false, "일부 앱은 다른 앱 위에 표시로 광고를 띄웁니다.", () -> {
-            if (!Tweaks.start(this, new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)))
-                Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
-        });
-        divider(section);
-        actionRow("앱 배터리 사용량 설정", () -> openPage("com.android.settings.Settings$AppBatteryUsageActivity"));
+        text("보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", 14);
         divider(section);
         actionRow("시스템 UI 튜너", this::openTuner);
         divider(section);
-        actionRow("숨겨진 보안 설정 열기", () -> {
-            if (!Tweaks.start(this, new Intent(Settings.ACTION_SECURITY_SETTINGS)))
-                Toast.makeText(this, "이 기기에서는 보안 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
-        });
+        actionRow("플래시 알림", () -> openPage("com.android.settings.Settings$FlashNotificationsActivity"));
+
+        section("기기 · 개발자");
+        actionRow("기기 이름 변경", false, "네트워크 연결 없이 기기 이름을 변경합니다.\n검열을 우회하여 기기 이름 설정이 가능합니다.", this::renameDevice);
+        text("온라인 인증 없이 기기 이름을 바꿉니다.\n블루투스와 핫스팟 이름도 함께 바뀝니다.", 14);
         divider(section);
         actionRow("개발자 옵션 빠른 접근", () -> openDeveloperOptions(false));
         // Sub-item of 개발자 옵션 빠른 접근 (user request): indented and a size smaller.
@@ -2209,6 +2193,16 @@ public final class SetupActivity extends Activity {
             + "원래 시스템 언어가 English일 때만 보입니다.\n"
             + "켜면 한국어에서도 보입니다.", 14);
         ((LinearLayout.LayoutParams) systemOptInfo.getLayoutParams()).leftMargin = dp(20);
+    }
+
+    /** 보호 tab: ads/privacy, app permissions/security shortcuts, and app management. */
+    private void buildProtection() {
+        section("광고 · 개인정보");
+        actionRow("광고 추적", () -> {
+            Intent intent = new Intent("oplus.intent.action.settings.OAID_MAIN").setPackage("com.android.settings");
+            if (!Tweaks.start(this, intent))
+                Toast.makeText(this, "이 기기에서는 광고 추적 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
         divider(section);
         // On/off (user request): on = the ad page frozen. Shizuku runs it; the ADB guide only when that can't.
         LinearLayout adsRow = new LinearLayout(this);
@@ -2225,6 +2219,27 @@ public final class SetupActivity extends Activity {
         adsRow.addView(installerAdsSwitch);
         section.addView(adsRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         text("OPPO 설치 프로그램의 추천·광고 페이지를 동결합니다.\nShizuku가 켜져 있으면 바로 바뀌고,\n아니면 필요한 ADB 명령을 안내합니다.", 14);
+
+        section("앱 권한 · 보안");
+        actionRow("다른 앱 위에 표시 설정", false, "일부 앱은 다른 앱 위에 표시로 광고를 띄웁니다.", () -> {
+            if (!Tweaks.start(this, new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)))
+                Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
+        divider(section);
+        actionRow("기기 및 앱 알림", false, "일부 앱은 해당 권한을 통해 알림을 표시합니다.", () -> {
+            if (!Tweaks.start(this, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
+        divider(section);
+        actionRow("숨겨진 보안 설정 열기", () -> {
+            if (!Tweaks.start(this, new Intent(Settings.ACTION_SECURITY_SETTINGS)))
+                Toast.makeText(this, "이 기기에서는 보안 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        });
+
+        section("앱 관리");
+        actionRow("디블로트", true, () -> choose(TouchAppsActivity.PICK_DEBLOAT));
+        divider(section);
+        actionRow("앱 배터리 사용량 설정", () -> openPage("com.android.settings.Settings$AppBatteryUsageActivity"));
     }
 
     private void miniSettingsDialog() {
@@ -2459,6 +2474,7 @@ public final class SetupActivity extends Activity {
             case APPLIED -> hz == 0 ? "전역 요청을 해제하고 주사율을 자동으로 설정했습니다."
                 : "전역 최대 주사율을 " + hz + "Hz로 요청했습니다.";
         };
+        if (result != Tweaks.RefreshChange.FAILED) ControlWidget.refresh(getApplicationContext(), null, hz);
         Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show();
     }
 
@@ -3638,7 +3654,7 @@ public final class SetupActivity extends Activity {
                 BarService.POWER_TARGET, BarService.POWER_TARGET_LABEL, BarService.BRIDGE_DOUBLE, BarService.BRIDGE_TARGET, BarService.BRIDGE_TARGET_LABEL,
                 BarService.TOUCH_BAR_LOG, BarService.TOUCH_TAP_REPLAY, BarService.ROTATION_FORCE, BarService.ROTATION_APPS, BootRecovery.OPTION, BootRecovery.TEMP_OPTION, MainActivity.TARGET_COMPONENT, MainActivity.TARGET_LABEL,
                 DrawerActivity.ACTION, TouchArea.HOLD_KEY, TouchArea.SETTLE_KEY, Alerts.ISLAND, Alerts.LOG, Alerts.UPDATE, Alerts.ACCESSIBILITY,
-                UPDATE_AUTO, UPDATE_BETA, COMPACT, PROTECTION_MENU, DEVELOPER_MENU, MiniWindow.OPTION, MiniWindow.ROUND, MiniWindow.SCALE,
+                UPDATE_AUTO, UPDATE_BETA, COMPACT, PROTECTION_MENU, ADVANCED_MENU, DEVELOPER_MENU, MiniWindow.OPTION, MiniWindow.ROUND, MiniWindow.SCALE,
                 MiniWindow.ROUND_CM, MiniWindow.CUSTOM_SCALE, TouchAppsActivity.SHOW_SYSTEM,
                 TouchAppsActivity.DEBLOAT_SHOW_SYSTEM, "show_area", "show_recent"})
             edit.remove(key);
@@ -4268,7 +4284,9 @@ public final class SetupActivity extends Activity {
                 rikka.shizuku.Shizuku.addBinderDeadListener(shizukuDown, main);
             } catch (RuntimeException | LinkageError unavailable) { }
         }
+        ShizukuSetup.watchAutoRevoke(this);
         boolean live = ShizukuSetup.granted();
+        if (live) ShizukuSetup.ensureAutoRevokeExempt(this);
         if (!live) shizukuOptimization = null;
         showShizukuLight(live, shizukuOptimization);
         if (!live || shizukuStatusReading || statusReader.isShutdown()) return;
@@ -4648,6 +4666,7 @@ public final class SetupActivity extends Activity {
     @Override public void onStart() {
         super.onStart();
         if (shellPanel != null) shellPanel.start();
+        if (currentPage == ADVANCED && hiddenOptionsPanel != null) hiddenOptionsPanel.refresh();
         IntentFilter filter = new IntentFilter(BarService.STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(serviceState, filter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(serviceState, filter);

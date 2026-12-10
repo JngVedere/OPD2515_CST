@@ -1,7 +1,5 @@
 # This repository publishes only the current Android app and its build/test docs.
 # Everything else in this working folder stays local by default.
-# Local implementation roadmap.
-/docs/roadmap.md
 /*
 !/.gitignore
 !/README.md
@@ -32,6 +30,7 @@
 /.setup/
 /.claude/
 /.ai-review/
+AGENTS.md
 /output/
 /qa/
 /backups/

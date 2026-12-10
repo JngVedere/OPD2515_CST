@@ -253,6 +253,7 @@ final class Tweaks {
         Context app = context.getApplicationContext();
         refreshWatch = new android.database.ContentObserver(null) { // binder thread: the blocking release may run here
             @Override public void onChange(boolean selfChange) {
+                ControlWidget.refresh(app);
                 int mode = prefs(app).getInt(REFRESH_REQUEST, 0);
                 if (mode == 0) return;
                 int current;
@@ -295,6 +296,12 @@ final class Tweaks {
     static boolean enableDeveloperOptions(Context context) {
         try { return Settings.Global.putInt(context.getContentResolver(), DEVELOPER, 1); }
         catch (RuntimeException refused) { Log.w("PadTweaks", "developer options refused"); return false; }
+    }
+
+    /** Global write for experimental hidden options (keeps Settings.Global writes centralized in Tweaks). */
+    static boolean putGlobal(Context context, String key, String value) {
+        try { return Settings.Global.putString(context.getContentResolver(), key, value); }
+        catch (RuntimeException refused) { Log.w("PadTweaks", "global write refused"); return false; }
     }
 
     // --- Screens and component states ---------------------------------------------------------------------------------

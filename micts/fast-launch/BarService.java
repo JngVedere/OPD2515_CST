@@ -1310,6 +1310,7 @@ public final class BarService extends AccessibilityService {
         VoiceRepair.recover(this); // A voice rebind interrupted by process death restores the exact original selection.
         Tweaks.reapply(this); // ColorOS resets some of them (clock seconds) at boot
         Tweaks.watchRefreshRate(this);
+        ShizukuSetup.watchAutoRevoke(this);
         int systemUi;
         try { systemUi = getPackageManager().getApplicationInfo("com.android.systemui", 0).uid; }
         catch (PackageManager.NameNotFoundException missing) { systemUi = -1; } // Bar events then never match.

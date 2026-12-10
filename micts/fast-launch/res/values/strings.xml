@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">OpdCTS</string>
     <string name="shortcut_settings">설정</string>
+    <string name="widget_controls_label">빠른 제어</string>
+    <string name="widget_controls_desc">편의 기능 3종</string>
 </resources>

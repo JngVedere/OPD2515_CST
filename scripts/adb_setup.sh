@@ -305,6 +305,9 @@ adb shell cmd appops set --user "$user" "$pkg" \
 adb shell cmd appops set --user "$user" "$pkg" \
     RUN_ANY_IN_BACKGROUND allow
 
+adb shell cmd appops set --user "$user" "$pkg" \
+    AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore
+
 adb shell am start -W --user "$user" \
     -n "$pkg/.SetupActivity" >/dev/null
 
@@ -435,6 +438,10 @@ do
         "$op:[[:space:]]*allow([[:space:];,]|$)" \
         adb shell cmd appops get --user "$user" "$pkg" "$op"
 done
+
+check "AUTO_REVOKE_PERMISSIONS_IF_UNUSED" \
+    "AUTO_REVOKE_PERMISSIONS_IF_UNUSED:[[:space:]]*ignore([[:space:];,]|$)" \
+    adb shell cmd appops get --user "$user" "$pkg" AUTO_REVOKE_PERMISSIONS_IF_UNUSED
 
 # Battery whitelist
 

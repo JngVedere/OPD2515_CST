@@ -62,6 +62,14 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".AppUpdate$Result" android:exported="false" />
+        <!-- Home screen 3-button control widget; button clicks go only through the non-exported Action receiver. -->
+        <receiver android:name=".ControlWidget" android:exported="true" android:label="@string/widget_controls_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_controls_info" />
+        </receiver>
+        <receiver android:name=".ControlWidget$Action" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="" />
         <!-- App drawer icon: shown by default; "앱 서랍에 표시" hides it (PackageManager component state). A tap opens

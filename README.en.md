@@ -3,7 +3,7 @@
 [한국어](./README.md) · **English**
 
 > [!NOTE]
-> OpdCTS currently(v0.4.1) supports Korean only. An English README is provided for international users, but the app itself is not yet available in English.
+> OpdCTS currently (v0.5.2) supports Korean only. An English README is provided for international users, but the app itself is not yet available in English.
 
 **Use Circle to Search and Gemini Assistant naturally on your OPPO Pad Mini.**
 
@@ -40,16 +40,19 @@ Choose either the bottom touch area or the native ColorOS navigation bar. Gemini
 
 | Feature | Description |
 | --- | --- |
-| Touch area settings | Adjust the position, size, and long-press duration of the touch area separately for portrait and landscape orientations. |
-| Quick Settings tiles | Toggle OpdCTS, launch Search or Assistant, and enable Deep Dark Mode. |
+| Touch area settings | Adjust position, size, and long-press duration separately for portrait and landscape, pass-through touch, and per-app touch area. |
+| Quick Settings tiles | Toggle OpdCTS, launch Search or Assistant, Deep Dark Mode, and Keep Awake. |
 | App icon settings | Configure the OpdCTS icon to open Settings, Search, or Assistant. |
-| Automatic recovery after reboot | Helps restore the accessibility service after rebooting. |
+| Shizuku integration | On-device first-time setup without a PC, inline shell panel, debloat, per-app render scaling, and mini window support. |
+| App management & Debloat | Batch disable/suspend and restore apps with bundled offline Universal Debloat List classifications (requires Shizuku). |
+| Automatic recovery after reboot | Helps restore the accessibility service after rebooting and notifies on disconnects. |
 | Show in Recents | Show or hide the settings screen in the recent apps list. |
 | Updates | Check for and install new versions from within the app. |
-| Status notifications | Device log connection and update notifications, with support for camera island (live notifications). |
-| System utilities | Animation scales, maximum refresh rate, screen brightness, rotation suggestions, clock seconds, device name, and more. |
-| System shortcuts | Quickly access frequently used system settings screens. |
-| Double-press power button | Launch an app of your choice (experimental). |
+| Status notifications | Device log, accessibility connection, and update notifications, with camera island (live notifications) support. |
+| System utilities | Full-screen forced rotation, per-app render scaling, animation scales, maximum refresh rate, screen brightness, rotation suggestions, clock seconds, device name, and more. |
+| System shortcuts | Quickly access system settings, hidden security settings, and ad-tracking settings. |
+| Double-press power button | Launch a selected Google action or app without device logs via OpdCTS Power Bridge. |
+| Mini window (experimental) | Shrink the foreground full-screen app into a draggable floating preview box and double-tap or re-trigger to restore (requires Shizuku and overlay permission). |
 
 <br>
 
@@ -101,9 +104,10 @@ OpdCTS uses the following permissions depending on the selected trigger mode and
 | `REQUEST_INSTALL_PACKAGES` | Request installation of in-app updates. |
 | `POST_NOTIFICATIONS` | Show device log connection and update notifications. |
 | `POST_PROMOTED_NOTIFICATIONS` | Support live notifications, such as those displayed in the camera island. |
-| `SYSTEM_ALERT_WINDOW` | Full-screen detection for forced screen rotation; run without accessibility (experimental, off by default). |
-| `QUERY_ALL_PACKAGES`, ColorOS `GET_INSTALLED_APPS` | List installed apps (including system apps) in the app selection screens. |
-| Shizuku (`moe.shizuku.manager.permission.API_V23`) | Run the first-time setup on the device without a PC (Shizuku integration). |
+| `SYSTEM_ALERT_WINDOW` | Full-screen detection for forced screen rotation, experimental mini window overlay, and run without accessibility (experimental, off by default). |
+| `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | Keep the screen awake and show the active notification only while the Keep Awake Quick Settings tile is turned on. |
+| `QUERY_ALL_PACKAGES`, ColorOS `GET_INSTALLED_APPS` | List installed apps (including system apps) in app selection, debloat, and render-scaling screens. |
+| Shizuku (`moe.shizuku.manager.permission.API_V23`) | Run on-device setup without a PC, debloat, per-app render scaling, inline shell commands, and the experimental mini window. |
 | ColorOS `oplus.permission.settings.LAUNCH_FOR_EXPORT` | Open Enhanced services from the accessibility warning guide (granted at installation). |
 | Battery optimization exemption | Minimize service interruptions during background operation. |
 | Background execution | Keep the service running during screen transitions and extended use. |
@@ -168,21 +172,44 @@ Recommended if you want to use both the native ColorOS navigation bar and power 
 ### Requirements
 
 - A tablet with OpdCTS installed
-- A Windows PC
+- A PC or laptop (Windows, Linux, macOS Intel, or macOS Apple Silicon)
 - [Android Platform Tools (ADB)](https://developer.android.com/tools/releases/platform-tools)
 - USB debugging enabled on your device
 
-ADB must be added to your PATH or otherwise be available from PowerShell.
+ADB must be added to your PATH or otherwise be available from your terminal.
 
 ### Setup Instructions
 
 1. Enable **Developer options → USB debugging** on your tablet.
 2. Connect the tablet to your PC and **allow USB debugging** when prompted.
-3. Run the following command in **Windows PowerShell**:
+3. Run one of the following commands according to your PC OS:
 
-   ```powershell
-   irm https://raw.githubusercontent.com/JngVedere/OPD2515_CST/main/scripts/adb_setup.ps1 | iex
-   ```
+<details open>
+<summary><b>Windows PowerShell</b></summary>
+
+```powershell
+irm https://raw.githubusercontent.com/JngVedere/OPD2515_CST/main/scripts/adb_setup.ps1 | iex
+```
+
+</details>
+
+<details>
+<summary><b>Windows CMD</b></summary>
+
+```cmd
+powershell -NoProfile -Command "irm https://raw.githubusercontent.com/JngVedere/OPD2515_CST/main/scripts/adb_setup.ps1 | iex"
+```
+
+</details>
+
+<details>
+<summary><b>(Experimental) macOS, Linux</b></summary>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JngVedere/OPD2515_CST/main/scripts/adb_setup.sh | bash
+```
+
+</details>
 
 4. Enable **Disable system optimization** in Developer options, then press Enter in PowerShell.
 5. When prompted to allow device log access, select **Allow one-time access**. If the prompt does not appear, tap the log connection prompt within OpdCTS.
@@ -225,7 +252,7 @@ You can reopen OpdCTS settings in any of the following ways:
 
 Before uninstalling the app, we recommend taking the following steps:
 
-1. In OpdCTS settings, tap **도구 → 초기화 → 앱 삭제 전 되돌리기** (restore before uninstalling). The app turns itself off, restores the bottom bar long press, screen recognition, power button and screen rotation settings it changed, and opens its app info screen.
+1. In OpdCTS settings, tap **설정 → 초기화 → 앱 삭제 전 되돌리기** (restore before uninstalling). The app turns itself off, restores the bottom bar long press, screen recognition, power button and screen rotation settings it changed, and opens its app info screen.
 2. Tap **Uninstall** on the app info screen.
 
 Android runs none of an app's code when it is uninstalled, so if you skip step 1 those settings stay changed. If you already uninstalled the app, or to also undo what ADB changed, use these ADB commands:
@@ -280,7 +307,7 @@ The transition time may vary depending on the Google app's processing and the sc
 This may be a Google Play Protect installation restriction. After verifying that you trust the APK, you can try installing it using ADB:
 
 ```powershell
-adb install Circle-to-Search-Trigger-0.4.0.apk
+adb install Circle-to-Search-Trigger-0.5.2.apk
 ```
 
 Replace the filename with the name of the APK you downloaded.

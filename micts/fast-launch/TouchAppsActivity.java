@@ -63,6 +63,7 @@ public final class TouchAppsActivity extends Activity {
         /** Preinstalled and never updated (Settings, Camera, ...): hidden unless 시스템 앱 표시. */
         boolean system;
         boolean essentialApp;
+        boolean reinstallable = true;
         Debloat.State state = Debloat.State.ACTIVE;
         Debloat.Entry debloat = Debloat.UNKNOWN;
         /** name: package (multi mode); key: launcher component, or KEY_CTS / KEY_NONE (single mode). */
@@ -90,17 +91,23 @@ public final class TouchAppsActivity extends Activity {
     private TextView scaleStatus;
     private boolean scaleBusy;
     private TextView debloatStatus;
-    private static final String[] DEBLOAT_TABS = {"사용 중", "일시중지", "비활성화"};
-    private static final String SUSPENDED_NOTE = "비활성화할 수 없는 앱은 일시중지 상태로 유지할 수 있습니다. "
-        + "일시중지 중에는 앱 화면을 열 수 없고 알림이 숨겨집니다. '사용 재개'로 되돌릴 수 있습니다.";
+    private static final String[] DEBLOAT_TABS = {"사용 중", "일시중지", "비활성화", "제거됨"};
+    private static final String SUSPENDED_NOTE = "일시중지 중에는 앱 화면을 열 수 없고 알림이 숨겨집니다. '사용 재개'로 되돌릴 수 있습니다. "
+        + "(ColorOS 앱 서랍에서 아이콘을 완전히 숨기려면 비활성화 또는 제거를 사용하세요.)";
     private static final String DISABLE_HOW = "먼저 일시중지한 뒤 비활성화를 시도합니다. "
         + "ColorOS가 비활성화를 막으면 일시중지 상태로 유지됩니다. 앱과 데이터는 삭제되지 않습니다.";
-    /** Debloat tab: index of Debloat.State (사용 중, 일시중지, 비활성화). */
+    private static final String UNINSTALL_HOW = "일시중지 → 비활성화 → 제거 순서로 시도해 적용 가능한 가장 강한 상태로 전환합니다. "
+        + "시스템 기본 앱은 '제거됨' 탭에서 언제든 다시 설치할 수 있습니다.";
+    /** Debloat tab: index of Debloat.State (사용 중, 일시중지, 비활성화, 제거됨). */
     private int debloatTab;
     /** Checked packages in the current tab (kept across rotation). */
     private final Set<String> selected = new HashSet<>();
+    /** Selected UDL level filters (empty = show all levels). */
+    private final Set<Debloat.Level> levelFilter = new HashSet<>();
     private final List<TextView> tabViews = new ArrayList<>();
-    private android.widget.Button debloatRun;
+    private final List<TextView> filterViews = new ArrayList<>();
+    private LinearLayout debloatBar;
+    private final List<android.widget.Button> debloatButtons = new ArrayList<>();
     private AlertDialog debloatResultDialog;
     // One debloat job per process (main thread only), so rotation neither loses the result nor starts a second batch:
     // debloatJob = progress line while running, debloatDone = result not yet shown, debloatHost = the resumed screen.
@@ -136,9 +143,14 @@ public final class TouchAppsActivity extends Activity {
         else if (pick == PICK_ROTATION) rotations = BarService.rotationApps(this);
         else if (pick == 0) chosen.addAll(BarService.touchApps(this));
         if (state != null && pick == PICK_DEBLOAT) {
-            debloatTab = state.getInt("debloat_tab");
+            debloatTab = Math.min(Math.max(state.getInt("debloat_tab"), 0), DEBLOAT_TABS.length - 1);
             List<String> kept = state.getStringArrayList("debloat_selected");
             if (kept != null) selected.addAll(kept);
+            int[] savedLevels = state.getIntArray("debloat_levels");
+            if (savedLevels != null) {
+                Debloat.Level[] levels = Debloat.Level.values();
+                for (int ord : savedLevels) if (ord >= 0 && ord < levels.length) levelFilter.add(levels[ord]);
+            }
             pendingRestore = state.getBundle("debloat_view");
         }
         android.content.res.TypedArray colors = obtainStyledAttributes(new int[]{android.R.attr.textColorSecondary, android.R.attr.textColorPrimary});
@@ -262,7 +274,7 @@ public final class TouchAppsActivity extends Activity {
             for (int i = 0; i < DEBLOAT_TABS.length; i++) {
                 int tab = i;
                 TextView view = new TextView(this);
-                view.setText(DEBLOAT_TABS[i]); view.setTextSize(16);
+                view.setText(DEBLOAT_TABS[i]); view.setTextSize(15);
                 view.setGravity(Gravity.CENTER);
                 view.setPadding(0, dp(10), 0, dp(10));
                 view.setOnClickListener(v -> {
@@ -276,8 +288,30 @@ public final class TouchAppsActivity extends Activity {
                 tabViews.add(view);
                 tabs.addView(view, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
-            syncTabs();
             root.addView(tabs);
+
+            // UDL classification filter chips (추천 / 전문가 / 주의 / 위험 / 미분류)
+            LinearLayout filters = new LinearLayout(this);
+            filters.setPadding(0, dp(8), 0, dp(4));
+            for (Debloat.Level level : Debloat.FILTER_ORDER) {
+                TextView chip = new TextView(this);
+                chip.setTextSize(13);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(6), dp(7), dp(6), dp(7));
+                chip.setTag(level);
+                chip.setOnClickListener(v -> {
+                    if (!levelFilter.add(level)) levelFilter.remove(level);
+                    pendingRestore = null;
+                    syncFilters();
+                    render();
+                });
+                filterViews.add(chip);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                clp.rightMargin = dp(4);
+                filters.addView(chip, clp);
+            }
+            syncFilters();
+            root.addView(filters);
         }
 
         scroll = new ScrollView(this);
@@ -286,10 +320,11 @@ public final class TouchAppsActivity extends Activity {
         scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         if (pick == PICK_DEBLOAT) {
-            debloatRun = new android.widget.Button(this);
-            debloatRun.setOnClickListener(v -> confirmBatch(null));
-            root.addView(debloatRun, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            syncDebloatButton();
+            debloatBar = new LinearLayout(this);
+            debloatBar.setOrientation(LinearLayout.HORIZONTAL);
+            debloatBar.setPadding(0, dp(6), 0, dp(4));
+            root.addView(debloatBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            syncTabs();
         }
         loading = new TextView(this);
         loading.setText("앱 목록을 불러오는 중…"); loading.setTextSize(15); loading.setTextColor(secondary);
@@ -346,6 +381,10 @@ public final class TouchAppsActivity extends Activity {
         if (pick != PICK_DEBLOAT) return;
         state.putInt("debloat_tab", debloatTab);
         state.putStringArrayList("debloat_selected", new ArrayList<>(selected));
+        int[] savedLevels = new int[levelFilter.size()];
+        int li = 0;
+        for (Debloat.Level lv : levelFilter) savedLevels[li++] = lv.ordinal();
+        state.putIntArray("debloat_levels", savedLevels);
         state.putString("debloat_search", searchField.getText().toString());
         state.putBundle("debloat_view", pendingRestore != null ? pendingRestore : viewState()); // rotated again before restoring
     }
@@ -437,11 +476,19 @@ public final class TouchAppsActivity extends Activity {
         if (prompt == null || debloatJob != null || debloatDone != null) return;
         String kind = prompt.getString("kind");
         if ("batch".equals(kind)) {
-            if (prompt.getInt("tab") == debloatTab) confirmBatch(prompt.getStringArrayList("targets"));
+            if (prompt.getInt("tab") == debloatTab) {
+                int ord = prompt.getInt("action", -1);
+                Debloat.Action[] actions = Debloat.Action.values();
+                if (ord >= 0 && ord < actions.length) confirmBatch(actions[ord], prompt.getStringArrayList("targets"));
+            }
         } else for (App app : apps)
             if (app.name.equals(prompt.getString("app")) && app.state.ordinal() == prompt.getInt("state") && matches(app)) {
                 if ("app".equals(kind)) debloatDialog(app);
-                else if ("essential".equals(kind) && app.essentialApp && ShizukuSetup.granted()) essentialConfirm(app, generation);
+                else if ("essential".equals(kind) && app.essentialApp && ShizukuSetup.granted()) {
+                    int ord = prompt.getInt("action", Debloat.Action.DISABLE.ordinal());
+                    Debloat.Action[] actions = Debloat.Action.values();
+                    if (ord >= 0 && ord < actions.length) essentialConfirm(app, actions[ord], generation);
+                }
                 break;
             }
         if (debloatPrompt != null) restoreMessageScroll(debloatPrompt, prompt.getInt("scroll"));
@@ -537,14 +584,35 @@ public final class TouchAppsActivity extends Activity {
     private List<App> loadDebloatApps() {
         PackageManager packages = getPackageManager();
         Map<String, Debloat.Entry> entries = Debloat.entries(this);
+        Map<String, String> removed = Debloat.removedApps(this);
         String home = Debloat.homePackage(packages);
         List<App> loaded = new ArrayList<>();
-        for (ApplicationInfo info : packages.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)) {
+        Set<String> seen = new HashSet<>();
+        for (ApplicationInfo info : packages.getInstalledApplications(
+                PackageManager.MATCH_DISABLED_COMPONENTS | PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
             String name = info.packageName;
-            App app = new App(name, name, info.loadLabel(packages).toString(), info.loadIcon(packages));
+            seen.add(name);
+            Debloat.State st = Debloat.state(info);
+            if (st != Debloat.State.UNINSTALLED && removed.containsKey(name)) Debloat.forgetRemoved(this, name);
+            CharSequence rawLabel = info.loadLabel(packages);
+            String label = rawLabel != null && rawLabel.length() > 0 ? rawLabel.toString() : removed.getOrDefault(name, name);
+            App app = new App(name, name, label, info.loadIcon(packages));
             app.system = (info.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-            app.state = Debloat.state(info);
+            app.state = st;
+            app.reinstallable = true;
             app.essentialApp = Debloat.essentialApp(this, info, home);
+            app.debloat = entries.getOrDefault(name, Debloat.UNKNOWN);
+            loaded.add(app);
+        }
+        // Keep user-installed apps removed via this screen visible in the 제거됨 tab (Canta-style history).
+        Drawable fallbackIcon = getDrawable(android.R.drawable.sym_def_app_icon);
+        for (Map.Entry<String, String> entry : removed.entrySet()) {
+            String name = entry.getKey();
+            if (seen.contains(name)) continue;
+            App app = new App(name, name, entry.getValue(), fallbackIcon);
+            app.system = false;
+            app.state = Debloat.State.UNINSTALLED;
+            app.reinstallable = false;
             app.debloat = entries.getOrDefault(name, Debloat.UNKNOWN);
             loaded.add(app);
         }
@@ -611,8 +679,13 @@ public final class TouchAppsActivity extends Activity {
     }
 
     private boolean matches(App app) {
-        if (pick == PICK_DEBLOAT) return (!app.system || showSystem) && (query.isEmpty()
-            || app.label.toLowerCase(Locale.ROOT).contains(query) || app.name.toLowerCase(Locale.ROOT).contains(query));
+        if (pick == PICK_DEBLOAT) {
+            if (!levelFilter.isEmpty() && !levelFilter.contains(app.debloat.level())) return false;
+            if (app.state != Debloat.State.UNINSTALLED && app.system && !showSystem) return false;
+            return query.isEmpty()
+                || app.label.toLowerCase(Locale.ROOT).contains(query)
+                || app.name.toLowerCase(Locale.ROOT).contains(query);
+        }
         if (app.system && !showSystem && !kept(app)) return false;
         return query.isEmpty() || app.label.toLowerCase(Locale.ROOT).contains(query);
     }
@@ -631,13 +704,27 @@ public final class TouchAppsActivity extends Activity {
             if (shown == Debloat.State.SUSPENDED) {
                 TextView note = new TextView(this);
                 note.setText(SUSPENDED_NOTE); note.setTextSize(14); note.setTextColor(secondary);
-                note.setPadding(dp(4), dp(16), dp(4), 0);
+                note.setPadding(dp(4), dp(14), dp(4), 0);
+                list.addView(note);
+            } else if (shown == Debloat.State.UNINSTALLED) {
+                TextView note = new TextView(this);
+                note.setText("현재 사용자에서 제거된 앱 목록입니다. 시스템 기본 앱은 '다시 설치'로 언제든 복원할 수 있습니다.");
+                note.setTextSize(14); note.setTextColor(secondary);
+                note.setPadding(dp(4), dp(14), dp(4), 0);
                 list.addView(note);
             }
             List<App> matched = new ArrayList<>();
             for (App app : apps) if (app.state == shown && matches(app)) matched.add(app);
             if (matched.isEmpty()) none();
-            else section(shown == Debloat.State.ACTIVE ? "사용 중인 앱" : shown == Debloat.State.SUSPENDED ? "일시중지된 앱" : "비활성화된 앱", matched);
+            else {
+                String heading = switch (shown) {
+                    case ACTIVE -> "사용 중인 앱";
+                    case SUSPENDED -> "일시중지된 앱";
+                    case DISABLED -> "비활성화된 앱";
+                    case UNINSTALLED -> "제거된 앱";
+                };
+                section(heading + " (" + matched.size() + ")", matched);
+            }
             return;
         }
         if (pick == PICK_ROTATION) { renderRotation(); return; }
@@ -687,6 +774,17 @@ public final class TouchAppsActivity extends Activity {
         debloatStatus.setText("Shizuku 연결 및 권한 필요 ›");
     }
 
+    private void syncFilters() {
+        for (TextView chip : filterViews) {
+            Debloat.Level level = (Debloat.Level) chip.getTag();
+            boolean on = levelFilter.contains(level);
+            chip.setText(on ? "✓ " + level.label : level.label);
+            chip.setBackground(round(on ? level.badgeColor : cardColor, dp(14)));
+            chip.setTextColor(on ? 0xFF25221F : secondary);
+            chip.setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
+        }
+    }
+
     private void syncTabs() {
         for (int i = 0; i < tabViews.size(); i++) {
             TextView view = tabViews.get(i);
@@ -696,13 +794,47 @@ public final class TouchAppsActivity extends Activity {
             view.setTextColor(on ? primary.getDefaultColor() : secondary);
             view.setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
         }
+        rebuildDebloatBar();
         syncDebloatButton();
     }
 
+    private static Debloat.Action[] actionsForTab(Debloat.State state) {
+        return switch (state) {
+            case ACTIVE -> new Debloat.Action[]{Debloat.Action.SUSPEND, Debloat.Action.DISABLE, Debloat.Action.UNINSTALL};
+            case SUSPENDED -> new Debloat.Action[]{Debloat.Action.UNSUSPEND, Debloat.Action.DISABLE, Debloat.Action.UNINSTALL};
+            case DISABLED -> new Debloat.Action[]{Debloat.Action.ENABLE, Debloat.Action.UNINSTALL};
+            case UNINSTALLED -> new Debloat.Action[]{Debloat.Action.REINSTALL};
+        };
+    }
+
+    private void rebuildDebloatBar() {
+        if (debloatBar == null) return;
+        debloatBar.removeAllViews();
+        debloatButtons.clear();
+        Debloat.Action[] actions = actionsForTab(Debloat.State.values()[debloatTab]);
+        for (int i = 0; i < actions.length; i++) {
+            Debloat.Action action = actions[i];
+            android.widget.Button btn = new android.widget.Button(this);
+            btn.setTag(action);
+            btn.setSingleLine(true);
+            btn.setTextSize(14);
+            btn.setOnClickListener(v -> confirmBatch(action, null));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i + 1 < actions.length) lp.rightMargin = dp(4);
+            debloatBar.addView(btn, lp);
+            debloatButtons.add(btn);
+        }
+    }
+
     private void syncDebloatButton() {
-        if (debloatRun == null) return;
-        debloatRun.setText(debloatAction(Debloat.State.values()[debloatTab]) + " (" + selected.size() + "개 선택)");
-        debloatRun.setEnabled(!selected.isEmpty() && debloatJob == null && !loadingApps);
+        if (debloatButtons.isEmpty()) return;
+        int count = selected.size();
+        boolean enabled = count > 0 && debloatJob == null && !loadingApps;
+        for (android.widget.Button btn : debloatButtons) {
+            Debloat.Action action = (Debloat.Action) btn.getTag();
+            btn.setText(count > 0 ? action.label + " (" + count + ")" : action.label);
+            btn.setEnabled(enabled);
+        }
     }
 
     /** A dialog opened for list generation `generation` acts only while that list is still the current one. */
@@ -712,12 +844,8 @@ public final class TouchAppsActivity extends Activity {
         return true;
     }
 
-    private static String debloatAction(Debloat.State state) {
-        return switch (state) {
-            case ACTIVE -> "비활성화";
-            case SUSPENDED -> "사용 재개";
-            case DISABLED -> "활성화";
-        };
+    private static boolean isDestructive(Debloat.Action action) {
+        return action == Debloat.Action.SUSPEND || action == Debloat.Action.DISABLE || action == Debloat.Action.UNINSTALL;
     }
 
     private CharSequence withEssentialWarning(String message, String names) {
@@ -725,7 +853,7 @@ public final class TouchAppsActivity extends Activity {
         android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder()
             .append("기기 사용과 복구에 필요한 앱이 포함되어 있습니다.\n")
             .append(names)
-            .append("\n비활성화하면 기기 기능이 중단되거나 이 앱에서 복구할 수 없게 될 수 있습니다. 이 작업으로 발생하는 문제는 사용자의 책임입니다.");
+            .append("\n변경하면 기기 기능이 중단되거나 이 앱에서 복구할 수 없게 될 수 있습니다. 이 작업으로 발생하는 문제는 사용자의 책임입니다.");
         int red = pageColor == 0xFF000000 ? 0xFFFFA3A3 : 0xFFB91C1C;
         text.setSpan(new android.text.style.ForegroundColorSpan(red), 0, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return text.append("\n\n").append(message);
@@ -740,82 +868,148 @@ public final class TouchAppsActivity extends Activity {
         String message = app.name + "\n분류  " + app.debloat.level().label + "\n\n"
             + (description.isEmpty() ? "등록된 앱별 안내가 없습니다." : "Universal Debloat List 안내\n" + description);
         if (state == Debloat.State.ACTIVE) {
-            if (!app.essentialApp) message += "\n\n비활성화하면 연결된 기능에도 영향을 줄 수 있습니다.";
-            message += "\n\n" + DISABLE_HOW;
+            if (!app.essentialApp) message += "\n\n일시중지·비활성화·제거 시 연결된 기능에도 영향을 줄 수 있습니다.";
+            message += "\n\n• 비활성화: " + DISABLE_HOW + "\n• 제거: " + UNINSTALL_HOW;
+            if (!app.system) message += "\n• 일반 설치 앱은 제거 시 기기에서 삭제되므로 스토어나 APK로 다시 설치해야 합니다.";
         } else if (state == Debloat.State.SUSPENDED) {
             message += "\n\n" + SUSPENDED_NOTE;
+        } else if (state == Debloat.State.UNINSTALLED) {
+            message += app.reinstallable
+                ? "\n\n시스템에 기본 포함된 앱입니다. '다시 설치'로 원래대로 복원할 수 있습니다."
+                : "\n\n일반 설치 앱으로 제거되어 자동 복원할 수 없습니다. 스토어나 APK로 다시 설치해주세요.";
         }
         String essentialName = app.essentialApp ? who(app.label, app.name) : "";
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(app.label)
-            .setMessage(state == Debloat.State.ACTIVE ? withEssentialWarning(message, essentialName) : message);
-        String action = debloatAction(state);
-        dialog.setNegativeButton("취소", null)
-            .setPositiveButton(granted ? action : "Shizuku 연결", (prompt, which) -> {
-                if (!granted || !ShizukuSetup.granted()) connectShizuku();
-                else if (!stale(generation)) processDebloatApps(List.of(app), state);
-            });
-        // A suspended app may still be disabled; its existing suspension is kept.
-        if (granted && state == Debloat.State.SUSPENDED)
-            dialog.setNeutralButton("비활성화", (prompt, which) -> {
-                if (!ShizukuSetup.granted()) connectShizuku();
-                else if (!stale(generation)) {
-                    if (app.essentialApp) essentialConfirm(app, generation);
-                    else processDebloatApps(List.of(app), Debloat.State.ACTIVE);
-                }
-            });
+        CharSequence fullMessage = state != Debloat.State.UNINSTALLED
+            ? withEssentialWarning(message, essentialName) : message;
+
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(app.label);
+        if (state == Debloat.State.UNINSTALLED) {
+            dialog.setMessage(fullMessage).setNegativeButton("닫기", null);
+            if (app.reinstallable) {
+                dialog.setPositiveButton(granted ? "다시 설치" : "Shizuku 연결", (p, w) -> {
+                    if (!granted || !ShizukuSetup.granted()) connectShizuku();
+                    else if (!stale(generation)) processDebloatApps(List.of(app), Debloat.Action.REINSTALL);
+                });
+            } else {
+                dialog.setPositiveButton("기록 지우기", (p, w) -> {
+                    Debloat.forgetRemoved(this, app.name);
+                    load();
+                });
+            }
+            prompt(dialog, promptFor("app", app));
+            return;
+        }
+
+        // Compact custom view with scrollable message + direct action buttons (일시중지 / 비활성화 / 제거 / 복구).
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(22), dp(12), dp(22), dp(4));
+        ScrollView msgScroll = new ScrollView(this);
+        TextView msgView = new TextView(this);
+        msgView.setId(android.R.id.message);
+        msgView.setText(fullMessage);
+        msgView.setTextSize(14);
+        msgView.setTextColor(primary);
+        msgScroll.addView(msgView);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        container.addView(msgScroll, mlp);
+
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setPadding(0, dp(14), 0, dp(4));
+        Debloat.Action[] actions = actionsForTab(state);
+        if (!granted) {
+            android.widget.Button connect = new android.widget.Button(this);
+            connect.setText("Shizuku 연결");
+            connect.setOnClickListener(v -> { if (debloatPrompt != null) debloatPrompt.dismiss(); connectShizuku(); });
+            actionRow.addView(connect, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            for (int i = 0; i < actions.length; i++) {
+                Debloat.Action act = actions[i];
+                android.widget.Button btn = new android.widget.Button(this);
+                btn.setText(act.label);
+                btn.setSingleLine(true);
+                btn.setTextSize(14);
+                btn.setOnClickListener(v -> {
+                    if (debloatPrompt != null) debloatPrompt.dismiss();
+                    if (!ShizukuSetup.granted()) { connectShizuku(); return; }
+                    if (stale(generation)) return;
+                    if (app.essentialApp && isDestructive(act)) essentialConfirm(app, act, generation);
+                    else processDebloatApps(List.of(app), act);
+                });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i + 1 < actions.length) blp.rightMargin = dp(4);
+                actionRow.addView(btn, blp);
+            }
+        }
+        container.addView(actionRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialog.setView(container).setNegativeButton("닫기", null);
         prompt(dialog, promptFor("app", app));
     }
 
-    private void essentialConfirm(App app, int generation) {
-        prompt(new AlertDialog.Builder(this).setTitle("앱 비활성화")
-            .setMessage(withEssentialWarning(DISABLE_HOW, who(app.label, app.name)))
+    private void essentialConfirm(App app, Debloat.Action action, int generation) {
+        Bundle st = promptFor("essential", app);
+        st.putInt("action", action.ordinal());
+        String how = action == Debloat.Action.UNINSTALL ? UNINSTALL_HOW
+            : action == Debloat.Action.DISABLE ? DISABLE_HOW : SUSPENDED_NOTE;
+        prompt(new AlertDialog.Builder(this).setTitle("필수 앱 " + action.label)
+            .setMessage(withEssentialWarning(how, who(app.label, app.name)))
             .setNegativeButton("취소", null)
-            .setPositiveButton("비활성화", (confirm, button) -> {
-                if (!stale(generation)) processDebloatApps(List.of(app), Debloat.State.ACTIVE);
-            }), promptFor("essential", app));
+            .setPositiveButton(action.label, (confirm, button) -> {
+                if (!stale(generation)) processDebloatApps(List.of(app), action);
+            }), st);
     }
 
     /** expected: after rotation, the saved targets; shown only if the selection still resolves to exactly them. */
-    private void confirmBatch(List<String> expected) {
+    private void confirmBatch(Debloat.Action action, List<String> expected) {
         if (debloatJob != null || loadingApps || selected.isEmpty()) return;
         if (!ShizukuSetup.granted()) { if (expected == null) connectShizuku(); return; }
         int generation = loadGeneration;
         Debloat.State shown = Debloat.State.values()[debloatTab];
-        String action = debloatAction(shown);
         List<App> targets = new ArrayList<>();
         StringBuilder names = new StringBuilder();
         java.util.StringJoiner essentials = new java.util.StringJoiner("\n");
+        boolean hasUserUninstall = false;
         for (App app : apps)
             if (app.state == shown && selected.contains(app.name)) {
+                if (action == Debloat.Action.REINSTALL && !app.reinstallable) continue;
                 targets.add(app);
                 names.append("\n• ").append(app.label);
-                if (shown == Debloat.State.ACTIVE && app.essentialApp) essentials.add("• " + who(app.label, app.name));
+                if (isDestructive(action) && app.essentialApp) essentials.add("• " + who(app.label, app.name));
+                if (action == Debloat.Action.UNINSTALL && !app.system) hasUserUninstall = true;
             }
-        if (targets.isEmpty()) return;
+        if (targets.isEmpty()) {
+            if (action == Debloat.Action.REINSTALL)
+                android.widget.Toast.makeText(this, "다시 설치할 수 있는 시스템 앱이 선택되지 않았습니다.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
         ArrayList<String> keys = new ArrayList<>();
         for (App app : targets) keys.add(app.name);
         if (expected != null && !new HashSet<>(expected).equals(new HashSet<>(keys))) return;
-        String message = targets.size() + "개 앱을 " + action + "합니다.\n"
-            + (shown == Debloat.State.ACTIVE ? "\n" + DISABLE_HOW + "\n" : "") + names;
+        String detail = action == Debloat.Action.UNINSTALL ? "\n" + UNINSTALL_HOW + "\n"
+            : action == Debloat.Action.DISABLE ? "\n" + DISABLE_HOW + "\n" : "";
+        if (hasUserUninstall) detail += "※ 일반 설치 앱은 제거 시 기기에서 삭제되며 스토어/APK로 다시 설치해야 합니다.\n";
+        String message = targets.size() + "개 앱을 " + action.label + "합니다.\n" + detail + names;
         Bundle state = new Bundle();
         state.putString("kind", "batch");
         state.putInt("tab", debloatTab);
+        state.putInt("action", action.ordinal());
         state.putStringArrayList("targets", keys);
-        prompt(new AlertDialog.Builder(this).setTitle("선택한 앱 " + action).setMessage(withEssentialWarning(message, essentials.toString()))
+        prompt(new AlertDialog.Builder(this).setTitle("선택한 앱 " + action.label).setMessage(withEssentialWarning(message, essentials.toString()))
             .setNegativeButton("취소", null)
-            .setPositiveButton(action, (prompt, which) -> { if (!stale(generation)) processDebloatApps(targets, shown); }), state);
+            .setPositiveButton(action.label, (prompt, which) -> { if (!stale(generation)) processDebloatApps(targets, action); }), state);
     }
 
     /** Each package on its own (one failure never stops the rest); the result lists every package. */
-    private void processDebloatApps(List<App> targets, Debloat.State from) {
+    private void processDebloatApps(List<App> targets, Debloat.Action action) {
         List<String[]> names = new ArrayList<>(); // label, package: no App (icon) reference in the worker
         for (App app : targets) names.add(new String[]{app.label, app.name});
         long id = System.currentTimeMillis();
-        runDebloat(id, names.size() == 1 ? names.get(0)[0] + " 처리 중…" : "앱 " + names.size() + "개 처리 중…", context -> {
+        runDebloat(id, names.size() == 1 ? names.get(0)[0] + " " + action.label + " 중…" : "앱 " + names.size() + "개 " + action.label + " 중…", context -> {
             // Journal first: nothing changes unless the step about to happen is on disk.
-            if (!DebloatJournal.start(context, id, from.ordinal(), names))
+            if (!DebloatJournal.start(context, id, action.ordinal(), names))
                 return "처리 기록을 저장하지 못해 앱을 변경하지 않았습니다. 저장 공간을 확인한 뒤 다시 시도해주세요.";
-            int active = 0, disabled = 0, suspended = 0, failed = 0, done = 0;
+            int active = 0, disabled = 0, suspended = 0, uninstalled = 0, failed = 0, done = 0;
             StringBuilder lines = new StringBuilder();
             while (done < names.size()) {
                 String[] app = names.get(done);
@@ -823,22 +1017,27 @@ public final class TouchAppsActivity extends Activity {
                 try {
                     Debloat.State after;
                     String note;
-                    if (from == Debloat.State.ACTIVE) {
-                        Debloat.Result result = Debloat.disable(context, app[1]);
-                        after = result.state();
-                        note = result.note();
-                    } else {
-                        after = from == Debloat.State.SUSPENDED ? Debloat.unsuspend(context, app[1]) : Debloat.enable(context, app[1]);
-                        note = switch (after) {
-                            case ACTIVE -> "";
-                            case SUSPENDED -> "일시중지 상태가 남아 있습니다. '일시중지' 탭에서 사용 재개할 수 있습니다.";
-                            case DISABLED -> "비활성화 상태가 남아 있습니다. '비활성화' 탭에서 활성화할 수 있습니다.";
-                        };
+                    switch (action) {
+                        case SUSPEND -> { Debloat.Result r = Debloat.suspend(context, app[1]); after = r.state(); note = r.note(); }
+                        case DISABLE -> { Debloat.Result r = Debloat.disable(context, app[1]); after = r.state(); note = r.note(); }
+                        case UNINSTALL -> { Debloat.Result r = Debloat.uninstall(context, app[1], app[0]); after = r.state(); note = r.note(); }
+                        case REINSTALL -> { Debloat.Result r = Debloat.reinstall(context, app[1]); after = r.state(); note = r.note(); }
+                        case UNSUSPEND, ENABLE -> {
+                            after = action == Debloat.Action.UNSUSPEND ? Debloat.unsuspend(context, app[1]) : Debloat.enable(context, app[1]);
+                            note = switch (after) {
+                                case ACTIVE -> "";
+                                case SUSPENDED -> "일시중지 상태가 남아 있습니다. '일시중지' 탭에서 사용 재개할 수 있습니다.";
+                                case DISABLED -> "비활성화 상태가 남아 있습니다. '비활성화' 탭에서 활성화할 수 있습니다.";
+                                case UNINSTALLED -> "제거된 상태입니다. '제거됨' 탭에서 다시 설치할 수 있습니다.";
+                            };
+                        }
+                        default -> throw new IOException("지원하지 않는 작업입니다.");
                     }
                     switch (after) {
                         case ACTIVE -> active++;
                         case SUSPENDED -> suspended++;
                         case DISABLED -> disabled++;
+                        case UNINSTALLED -> uninstalled++;
                     }
                     lines.append('[').append(DEBLOAT_TABS[after.ordinal()]).append("] ").append(who(app[0], app[1]));
                     if (!note.isEmpty()) lines.append("\n  ").append(note);
@@ -855,10 +1054,13 @@ public final class TouchAppsActivity extends Activity {
                 for (String[] app : names.subList(done, names.size())) lines.append("\n• ").append(who(app[0], app[1]));
                 lines.append("\n\n");
             }
-            if (from == Debloat.State.ACTIVE && suspended > 0) lines.append(SUSPENDED_NOTE);
-            String summary = from == Debloat.State.ACTIVE ? "" : "사용 중 " + active + " · ";
-            String result = summary + "비활성화 " + disabled + " · 일시중지 " + suspended + " · 실패 " + failed
-                + "\n\n" + lines.toString().trim();
+            java.util.StringJoiner summary = new java.util.StringJoiner(" · ");
+            if (active > 0) summary.add("사용 중 " + active);
+            if (uninstalled > 0) summary.add("제거됨 " + uninstalled);
+            if (disabled > 0) summary.add("비활성화 " + disabled);
+            if (suspended > 0) summary.add("일시중지 " + suspended);
+            summary.add("실패 " + failed);
+            String result = summary + "\n\n" + lines.toString().trim();
             DebloatJournal.finish(context, id, result); // if this fails, a restart shows the journal as interrupted
             return result;
         });
@@ -875,8 +1077,9 @@ public final class TouchAppsActivity extends Activity {
         if (saved == null || saved.id() == debloatClearedId) return;
         String text = saved.result();
         if (text == null) {
-            Debloat.State from = Debloat.State.values()[Math.min(Math.max(saved.from(), 0), 2)];
-            StringBuilder lines = new StringBuilder(debloatAction(from) + " 작업이 중간에 중단되었습니다.\n\n");
+            Debloat.Action[] actions = Debloat.Action.values();
+            Debloat.Action act = actions[Math.min(Math.max(saved.from(), 0), actions.length - 1)];
+            StringBuilder lines = new StringBuilder(act.label + " 작업이 중간에 중단되었습니다.\n\n");
             lines.append(saved.lines());
             String[] current = saved.current();
             if (current != null) lines.append("[중단됨] ").append(who(current[0], current[1]))
@@ -894,8 +1097,8 @@ public final class TouchAppsActivity extends Activity {
     private String actualState(String name) {
         try {
             return DEBLOAT_TABS[Debloat.state(getPackageManager().getApplicationInfo(name,
-                PackageManager.MATCH_DISABLED_COMPONENTS)).ordinal()];
-        } catch (PackageManager.NameNotFoundException missing) { return "사용자 앱 목록에서 찾지 못함"; }
+                PackageManager.MATCH_DISABLED_COMPONENTS | PackageManager.MATCH_UNINSTALLED_PACKAGES)).ordinal()];
+        } catch (PackageManager.NameNotFoundException missing) { return "제거됨 (설치되지 않음)"; }
         catch (RuntimeException unavailable) { return "확인하지 못함"; }
     }
 

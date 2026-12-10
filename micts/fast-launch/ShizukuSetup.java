@@ -30,6 +30,9 @@ final class ShizukuSetup {
     static final int PERMISSION_REQUEST = 7301;
     static final String GOOGLE = "com.google.android.googlequicksearchbox";
     private static final String PKG = "dev.padhelper.fastcts";
+    private static final String AUTO_REVOKE_OP = "AUTO_REVOKE_PERMISSIONS_IF_UNUSED";
+    private static final AtomicBoolean AUTO_REVOKE_WATCHING = new AtomicBoolean();
+    private static final AtomicBoolean AUTO_REVOKE_RUNNING = new AtomicBoolean();
 
     private ShizukuSetup() {}
 
@@ -225,6 +228,48 @@ final class ShizukuSetup {
         return true;
     }
 
+    /** True when Android's "미사용 시 앱 활동 일시중지" (auto-revoke) is disabled for this app. */
+    static boolean autoRevokeExempt(Context context) {
+        try { return context.getPackageManager().isAutoRevokeWhitelisted(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    static String autoRevokeCommand(int user) {
+        return "cmd appops set --user " + user + " " + PKG + " " + AUTO_REVOKE_OP + " ignore";
+    }
+
+    /** Registers once per process so existing users get auto-revoke disabled as soon as Shizuku connects. */
+    static void watchAutoRevoke(Context context) {
+        Context app = context.getApplicationContext();
+        if (!AUTO_REVOKE_WATCHING.compareAndSet(false, true)) {
+            ensureAutoRevokeExempt(app);
+            return;
+        }
+        try { Shizuku.addBinderReceivedListenerSticky(() -> ensureAutoRevokeExempt(app)); }
+        catch (RuntimeException | LinkageError unavailable) { AUTO_REVOKE_WATCHING.set(false); }
+    }
+
+    /** For existing users with auto-revoke still on, disables it once via Shizuku without user intervention. */
+    static void ensureAutoRevokeExempt(Context context) {
+        Context app = context.getApplicationContext();
+        if (autoRevokeExempt(app) || !granted()) return;
+        if (!AUTO_REVOKE_RUNNING.compareAndSet(false, true)) return;
+        Thread worker = new Thread(() -> {
+            try {
+                if (autoRevokeExempt(app) || !granted()) return;
+                String user = String.valueOf(android.os.Process.myUid() / 100_000);
+                runTimed(4000, "cmd", "appops", "set", "--user", user, PKG, AUTO_REVOKE_OP, "ignore");
+                android.util.Log.i("PadShizuku", "auto-revoke exempt applied=" + autoRevokeExempt(app));
+            } catch (IOException | RuntimeException | LinkageError failure) {
+                android.util.Log.w("PadShizuku", "auto-revoke exempt unavailable: " + failure.getClass().getSimpleName());
+            } finally {
+                AUTO_REVOKE_RUNNING.set(false);
+            }
+        }, "PadAutoRevoke");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     static Stage[] stages() {
         int user = android.os.Process.myUid() / 100_000; // UserHandle.PER_USER_RANGE
         String u = " --user " + user + " ";
@@ -248,7 +293,8 @@ final class ShizukuSetup {
             new Stage("백그라운드 실행 허용", new String[]{
                 "dumpsys deviceidle whitelist +" + PKG,
                 "cmd appops set" + u + PKG + " RUN_IN_BACKGROUND allow",
-                "cmd appops set" + u + PKG + " RUN_ANY_IN_BACKGROUND allow"}),
+                "cmd appops set" + u + PKG + " RUN_ANY_IN_BACKGROUND allow",
+                autoRevokeCommand(user)}),
         };
     }
 

@@ -77,6 +77,7 @@ public final class KeepAwakeService extends Service {
     private void publish() {
         sendBroadcast(new Intent(CHANGED).setPackage(getPackageName()));
         TileService.requestListeningState(this,new ComponentName(this,KeepAwakeTile.class));
+        ControlWidget.refresh(this);
     }
     @Override public void onDestroy() {
         active = false; release();

@@ -16,7 +16,10 @@ public final class DimTile extends TileService {
         boolean on = Boolean.TRUE.equals(Tweaks.extraDim(this));
         // The display service applies the setting asynchronously (device: reading right after the write still returned
         // the old state), so the tile shows the value just written instead of reading it back.
-        if (Tweaks.setExtraDim(this, !on)) show(!on);
+        if (Tweaks.setExtraDim(this, !on)) {
+            show(!on);
+            ControlWidget.refresh(this, !on, null);
+        }
         else Toast.makeText(this, "보안 설정 쓰기 권한이 필요합니다.\n앱의 최초 ADB 설정 안내를 확인해주세요.", Toast.LENGTH_LONG).show();
     }
 
