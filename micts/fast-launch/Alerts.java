@@ -48,8 +48,8 @@ final class Alerts {
 
     private static SharedPreferences prefs(Context context) { return context.getSharedPreferences("bar", Context.MODE_PRIVATE); }
 
-    // Accessibility recovery notices were already enabled before this preference existed.
-    static boolean wanted(Context context, String key) { return prefs(context).getBoolean(key, ACCESSIBILITY.equals(key)); }
+    // All four alerts default on; the settings switches appear off while their system permission is missing.
+    static boolean wanted(Context context, String key) { return prefs(context).getBoolean(key, true); }
 
     /**
      * Device-log access missing: posted only when the user turned this notification on. approve: the tap opens the same
@@ -237,7 +237,9 @@ final class Alerts {
     static void maybeCheckUpdate(Context context, boolean includeBeta, Runnable done) {
         SharedPreferences bar = prefs(context);
         long now = System.currentTimeMillis();
-        if (!bar.getBoolean(UPDATE, false) || !StatusPolicy.updateCheckDue(now, bar.getLong(CHECKED_AT, 0))) { done.run(); return; }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (!wanted(context, UPDATE) || manager == null || !manager.areNotificationsEnabled()
+                || !StatusPolicy.updateCheckDue(now, bar.getLong(CHECKED_AT, 0))) { done.run(); return; }
         Log.i("PadAlerts", "update check (24 h)");
         bar.edit().putLong(CHECKED_AT, now).apply();
         Context app = context.getApplicationContext();

@@ -35,6 +35,10 @@ public final class BarService extends AccessibilityService {
     private final android.database.ContentObserver barLayout = new android.database.ContentObserver(handler) {
         @Override public void onChange(boolean selfChange) { refreshArea(); }
     };
+    private final android.database.ContentObserver rot180Watch = new android.database.ContentObserver(handler) {
+        @Override public void onChange(boolean selfChange) { onAccelRotationChanged(); }
+    };
+    private Rot180Suggestion rot180Suggestion;
     private WindowManager windows;
     private View target;
     private float downX, downY;
@@ -1254,6 +1258,15 @@ public final class BarService extends AccessibilityService {
     private long connectedAt;
     private final Runnable bootPrompt = () -> maybeAutoPrompt(true);
 
+    private final BroadcastReceiver pkgAdded = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null || !Intent.ACTION_PACKAGE_ADDED.equals(intent.getAction())) return;
+            if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return; // never re-add user-disabled apps on update
+            android.net.Uri data = intent.getData();
+            if (data != null) Tweaks.onPackageInstalled(BarService.this, data.getSchemeSpecificPart());
+        }
+    };
+
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             // The log session stays open across screen changes; only the touch window and OEM gesture follow the screen.
@@ -1306,7 +1319,9 @@ public final class BarService extends AccessibilityService {
         super.onCreate();
         windows = getSystemService(WindowManager.class);
         appWindows = getApplicationContext().getSystemService(WindowManager.class);
+        rot180Suggestion = new Rot180Suggestion(this, handler, this::applyRot180Suggestion);
         restoreRotation(this); // forced while an app was in full screen, then the process died
+        releaseRot180Hold(this); // held at 180° in hybrid auto-rotate, then the process died
         VoiceRepair.recover(this); // A voice rebind interrupted by process death restores the exact original selection.
         Tweaks.reapply(this); // ColorOS resets some of them (clock seconds) at boot
         Tweaks.watchRefreshRate(this);
@@ -1330,8 +1345,14 @@ public final class BarService extends AccessibilityService {
         // These are protected system broadcasts; SystemUI may use a different UID.
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, RECEIVER_EXPORTED);
         else registerReceiver(screen, filter);
+        IntentFilter pkgFilter = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        pkgFilter.addDataScheme("package");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(pkgAdded, pkgFilter, RECEIVER_EXPORTED);
+        else registerReceiver(pkgAdded, pkgFilter);
         getContentResolver().registerContentObserver(Settings.System.getUriFor(SetupActivity.TASKBAR), false, barLayout);
         getContentResolver().registerContentObserver(Settings.Secure.getUriFor(BarGesture.NAV_KEY), false, barLayout);
+        getContentResolver().registerContentObserver(Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false, rot180Watch);
+        getContentResolver().registerContentObserver(Settings.System.getUriFor(Settings.System.USER_ROTATION), false, rot180Watch);
     }
 
     @Override protected void onServiceConnected() {
@@ -1385,7 +1406,8 @@ public final class BarService extends AccessibilityService {
         if (bound) unsubscribe();
         // Both modes (see keeper): accessibility overlay while bound, app overlay in overlay mode. Only while a feature
         // still runs (bar or the log-driven power functions); after 끄기 with nothing left, no window is kept.
-        if (enabled(this) || logsWanted(this)) keep(); else unkeep();
+        if (enabled(this) || logsWanted(this) || rotation180(this)) keep(); else unkeep();
+        updateRot180();
         // The session re-reports the mode of the app already in front (rotation listener) when the map changes.
         java.util.Map<String, Integer> rotations = rotationApps(this);
         if (rotations.isEmpty()) appRotation = ROTATION_DEFAULT;
@@ -1510,7 +1532,9 @@ public final class BarService extends AccessibilityService {
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
-        super.onConfigurationChanged(config); detach(); configure();
+        super.onConfigurationChanged(config);
+        if (rot180Suggestion != null) rot180Suggestion.onDisplayRotationChanged();
+        detach(); configure();
     }
 
     @Override public void onDestroy() {
@@ -1531,12 +1555,16 @@ public final class BarService extends AccessibilityService {
         MiniWindow.dispose();
         detach();
         unkeep();
+        stopRot180();
+        releaseRot180Hold(this);
         unrotate();
         logs.close();
         PowerButton.restore(this); // No reader, no screen-off from this app: the system short press comes back first.
         if (nativeMode(this)) BarGesture.restore(this); // No reader while unbound; reapplied after the next approved session.
         unregisterReceiver(screen);
+        unregisterReceiver(pkgAdded);
         getContentResolver().unregisterContentObserver(barLayout);
+        getContentResolver().unregisterContentObserver(rot180Watch);
         super.onDestroy();
     }
 
@@ -1581,6 +1609,177 @@ public final class BarService extends AccessibilityService {
         View view = new View(this);
         try { (bound ? windows : appWindows).addView(view, p); keeper = view; keeperBound = bound; }
         catch (RuntimeException error) { Log.w("PadBar", "keeper overlay unavailable", error); }
+    }
+
+    /**
+     * 실험적 기능 → 상하 180도 자동회전 (1안 하이브리드):
+     * - Auto-rotate ON: keep native auto-rotate for 0°/90°/270°; when held at 180° (150°..210° for 250ms), switch to
+     *   USER_ROTATION_LOCKED + USER_ROTATION=2 (avoiding ColorOS launcher FixedRotationTransform stutter from overlays),
+     *   and restore ACCELEROMETER_ROTATION=1 as soon as the tablet turns back to 0°/90°/270°.
+     * - Rotation lock ON: run Rot180Suggestion for a ColorOS-identical 180° floating button.
+     */
+    static final String ROTATION_180 = "rotation_180";
+    private static final String ROT180_HELD = "rot180_held", ROT180_RESTORE_SUGGEST = "rot180_restore_suggest";
+    private static final long ROT180_ENTER_DEBOUNCE_MS = 250, ROT180_EXIT_DEBOUNCE_MS = 100;
+    static boolean rotation180(Context context) { return prefs(context).getBoolean(ROTATION_180, false); }
+    static void setRotation180(Context context, boolean on) {
+        prefs(context).edit().putBoolean(ROTATION_180, on).apply();
+        if (!on) releaseRot180Hold(context);
+        refreshConfiguration();
+    }
+
+    private android.view.OrientationEventListener rot180Sensor;
+    private int rot180Pending = -1;
+    private boolean rot180Writing;
+    private final Runnable rot180Apply = this::applyPendingRot180;
+
+    static int angleToRotation(int degrees) {
+        if (degrees < 0) return -1;
+        if (degrees <= 30 || degrees >= 330) return android.view.Surface.ROTATION_0;
+        if (degrees >= 240 && degrees <= 300) return android.view.Surface.ROTATION_90;
+        if (degrees >= 150 && degrees <= 210) return android.view.Surface.ROTATION_180;
+        if (degrees >= 60 && degrees <= 120) return android.view.Surface.ROTATION_270;
+        return -1;
+    }
+
+    static boolean releaseRot180Hold(Context context) {
+        SharedPreferences bar = prefs(context);
+        boolean held = bar.getBoolean(ROT180_HELD, false);
+        boolean restoreSuggest = bar.getBoolean(ROT180_RESTORE_SUGGEST, false);
+        if (!held && !restoreSuggest) return true;
+        android.content.ContentResolver resolver = context.getContentResolver();
+        try {
+            if (held) {
+                int accel = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, -1);
+                int user = Settings.System.getInt(resolver, Settings.System.USER_ROTATION, -1);
+                if (accel == 0 && user == android.view.Surface.ROTATION_180) {
+                    if (!Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 1)) return false;
+                }
+            }
+            if (restoreSuggest && Tweaks.secureOn(context, Tweaks.ROTATION_SUGGESTIONS, true)) {
+                Settings.Secure.putInt(resolver, Tweaks.ROTATION_SUGGESTIONS, 1);
+            }
+        } catch (RuntimeException refused) { Log.w("PadRot180", "rot180 restore refused", refused); return false; }
+        bar.edit().remove(ROT180_HELD).remove(ROT180_RESTORE_SUGGEST).commit();
+        return true;
+    }
+
+    private void onAccelRotationChanged() {
+        if (rot180Writing) return;
+        SharedPreferences bar = prefs(this);
+        if (bar.getBoolean(ROT180_HELD, false)) {
+            int accel = Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0);
+            int user = Settings.System.getInt(getContentResolver(), Settings.System.USER_ROTATION, -1);
+            // User manually re-enabled auto-rotate or rotated away from 180°: drop our hold and restore suggestions.
+            if (accel == 1 || user != android.view.Surface.ROTATION_180) {
+                if (bar.getBoolean(ROT180_RESTORE_SUGGEST, false) && Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true)) {
+                    try { Settings.Secure.putInt(getContentResolver(), Tweaks.ROTATION_SUGGESTIONS, 1); }
+                    catch (RuntimeException ignored) { }
+                }
+                bar.edit().remove(ROT180_HELD).remove(ROT180_RESTORE_SUGGEST).apply();
+            }
+        }
+        updateRot180();
+    }
+
+    private void updateRot180() {
+        boolean eligible = rotation180(this) && forcedMode == ROTATION_DEFAULT && unlockedScreen() && BootRecovery.permitted(this);
+        if (!eligible) {
+            stopRot180();
+            return;
+        }
+        boolean held = prefs(this).getBoolean(ROT180_HELD, false);
+        boolean autoRotate = held || Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0) == 1;
+        if (!autoRotate) {
+            stopRot180Sensor();
+            boolean suggestAllowed = Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true) && (bound || Settings.canDrawOverlays(this));
+            if (rot180Suggestion != null) rot180Suggestion.update(suggestAllowed, bound ? windows : appWindows, bound);
+            return;
+        }
+        if (rot180Suggestion != null) rot180Suggestion.stop();
+        if (rot180Sensor != null) return;
+        rot180Sensor = new android.view.OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int degrees) {
+                if (degrees == ORIENTATION_UNKNOWN) return;
+                int band = angleToRotation(degrees);
+                if (band < 0 || band == rot180Pending) return;
+                boolean isHeld = prefs(BarService.this).getBoolean(ROT180_HELD, false);
+                if ((!isHeld && band == android.view.Surface.ROTATION_180)
+                        || (isHeld && band != android.view.Surface.ROTATION_180)) {
+                    rot180Pending = band;
+                    handler.removeCallbacks(rot180Apply);
+                    handler.postDelayed(rot180Apply, isHeld ? ROT180_EXIT_DEBOUNCE_MS : ROT180_ENTER_DEBOUNCE_MS);
+                } else {
+                    rot180Pending = -1;
+                    handler.removeCallbacks(rot180Apply);
+                }
+            }
+        };
+        if (rot180Sensor.canDetectOrientation()) rot180Sensor.enable();
+        else rot180Sensor = null;
+    }
+
+    private void applyPendingRot180() {
+        int targetRot = rot180Pending;
+        rot180Pending = -1;
+        if (targetRot < 0 || !rotation180(this) || forcedMode != ROTATION_DEFAULT || !unlockedScreen()) return;
+        android.content.ContentResolver resolver = getContentResolver();
+        SharedPreferences bar = prefs(this);
+        boolean isHeld = bar.getBoolean(ROT180_HELD, false);
+        rot180Writing = true;
+        try {
+            if (targetRot == android.view.Surface.ROTATION_180 && !isHeld) {
+                if (Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) != 1) return;
+                boolean hideSuggest = Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true);
+                if (!bar.edit().putBoolean(ROT180_HELD, true).putBoolean(ROT180_RESTORE_SUGGEST, hideSuggest).commit()) return;
+                // Suppress SystemUI's native rotation suggestion while temporarily locked at 180° in auto-rotate mode.
+                if (hideSuggest) {
+                    try { Settings.Secure.putInt(resolver, Tweaks.ROTATION_SUGGESTIONS, 0); }
+                    catch (RuntimeException ignored) { }
+                }
+                boolean ok = Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0)
+                    && Settings.System.putInt(resolver, Settings.System.USER_ROTATION, android.view.Surface.ROTATION_180);
+                if (!ok) {
+                    if (hideSuggest) {
+                        try { Settings.Secure.putInt(resolver, Tweaks.ROTATION_SUGGESTIONS, 1); }
+                        catch (RuntimeException ignored) { }
+                    }
+                    bar.edit().remove(ROT180_HELD).remove(ROT180_RESTORE_SUGGEST).commit();
+                }
+            } else if (targetRot != android.view.Surface.ROTATION_180 && isHeld) {
+                int accel = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, -1);
+                int user = Settings.System.getInt(resolver, Settings.System.USER_ROTATION, -1);
+                if (accel == 0 && user == android.view.Surface.ROTATION_180) {
+                    Settings.System.putInt(resolver, Settings.System.USER_ROTATION, targetRot);
+                    Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 1);
+                }
+                if (bar.getBoolean(ROT180_RESTORE_SUGGEST, false) && Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true)) {
+                    try { Settings.Secure.putInt(resolver, Tweaks.ROTATION_SUGGESTIONS, 1); }
+                    catch (RuntimeException ignored) { }
+                }
+                bar.edit().remove(ROT180_HELD).remove(ROT180_RESTORE_SUGGEST).commit();
+            }
+        } catch (RuntimeException refused) { Log.w("PadRot180", "rot180 write refused", refused); }
+        finally { rot180Writing = false; }
+    }
+
+    private void applyRot180Suggestion() {
+        try {
+            Settings.System.putInt(getContentResolver(), Settings.System.USER_ROTATION, android.view.Surface.ROTATION_180);
+        } catch (RuntimeException refused) {
+            Log.w("PadRot180", "user_rotation write refused", refused);
+        }
+    }
+
+    private void stopRot180Sensor() {
+        rot180Pending = -1;
+        handler.removeCallbacks(rot180Apply);
+        if (rot180Sensor != null) { rot180Sensor.disable(); rot180Sensor = null; }
+    }
+
+    private void stopRot180() {
+        stopRot180Sensor();
+        if (rot180Suggestion != null) rot180Suggestion.stop();
     }
 
     /** 편의 기능 → 화면 회전 강제 적용 (user request): 0 기본 (off), 1 가로, 2 세로. */
@@ -1670,18 +1869,21 @@ public final class BarService extends AccessibilityService {
             followSensor(false);
             forcedRotation = -1;
             if (restoreRotation(this)) forcedMode = ROTATION_DEFAULT;
+            updateRot180();
             return;
         }
         if (want == forcedMode) return;
         android.content.ContentResolver resolver = getContentResolver();
         SharedPreferences bar = prefs(this);
         try {
+            releaseRot180Hold(this); // restore ACCELEROMETER_ROTATION=1 before snapshotting SAVED_ACCEL
             if (bar.contains(SAVED_PREVIOUS) && !restoreRotation(this)) return;
             if (!bar.contains(SAVED_USER) && !bar.edit()
                 .putInt(SAVED_ACCEL, Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0))
                 .putInt(SAVED_USER, Settings.System.getInt(resolver, Settings.System.USER_ROTATION, 0)).commit()) return;
             if (!Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0)) return;
             forcedMode = want;
+            updateRot180();
             forcedRotation = -1;
             if (!setForcedRotation(side(want, heldAt))) {
                 forcedMode = ROTATION_DEFAULT;

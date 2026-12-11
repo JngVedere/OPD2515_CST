@@ -15,8 +15,12 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -38,6 +42,7 @@ final class HiddenOptionsPanel {
 
     private final List<Runnable> refreshers = new ArrayList<>();
     private final List<Runnable> shellRefreshers = new ArrayList<>();
+    private final Map<String, String> settingLabels = new LinkedHashMap<>();
     private Map<String, String> shellStates = Collections.emptyMap();
     private final int secondary, cardColor, chipColor, accentColor, dangerColor;
     private final android.content.res.ColorStateList primary;
@@ -83,7 +88,7 @@ final class HiddenOptionsPanel {
         TextView guide = label(
             "ColorOS 17 숨은 상세 옵션입니다.\n"
             + "· [보안 설정] 표시는 Shizuku 없이 적용되며, [Shizuku] 표시는 Shizuku 연동이 필요합니다.\n"
-            + "· 처음 바꾼 원래 값은 자동 백업되어 '원복'으로 한 번에 되돌릴 수 있습니다.",
+            + "· 처음 바꾼 원래 값은 자동 백업되어 '원복'에서 항목별로 골라 되돌릴 수 있습니다.",
             13, secondary);
         guide.setPadding(0, dp(6), 0, 0);
         statusCard.addView(guide);
@@ -131,7 +136,7 @@ final class HiddenOptionsPanel {
     // --- 1. 레이아웃 · 창 관리 ----------------------------------------------------------------------------------------
 
     private void buildLayoutMenu(LinearLayout parent) {
-        LinearLayout body = menuCard(parent, "1. 레이아웃 · 창 관리", "레터박스 · 멀티윈도우 · 화면 회전 · 블러", true);
+        LinearLayout body = menuCard(parent, "1. 레이아웃 · 창 관리", "레터박스 · 멀티윈도우 · 화면 회전 · 블러", false);
 
         shellChoices(body, "레터박스 좌우 더블탭 이동 [Shizuku]",
             "세로 고정 앱 양옆 여백을 더블탭해 창을 좌·중·우로 옮깁니다.",
@@ -238,7 +243,7 @@ final class HiddenOptionsPanel {
             }));
         TextView freeChip = chipButton("자유창 (실험)", () -> new AlertDialog.Builder(activity)
             .setTitle("내장 화면 자유창 모드")
-            .setMessage("모든 앱이 창 모드로 열리며 일부 앱 레이아웃이 어색할 수 있습니다. 문제가 생기면 '전체화면 (기본)' 또는 상단 '원복'을 눌러주세요.")
+            .setMessage("모든 앱이 창 모드로 열리며 일부 앱 레이아웃이 어색할 수 있습니다. 문제가 생기면 '전체화면 (기본)'으로 바로 복구하세요.")
             .setPositiveButton("적용", (d, w) ->
                 runBg(() -> {
                     HiddenOptions.Outcome out = HiddenOptions.runShell("자유창 모드(5)를 적용했습니다.", "wm", "set-display-windowing-mode", "-d", "0", "5");
@@ -377,6 +382,8 @@ final class HiddenOptionsPanel {
     }
 
     private void buildWhitePointControl(LinearLayout parent) {
+        settingLabels.put("global:oplus_customize_reduce_white_point_key", "ColorOS 하드웨어 화이트 포인트 감소");
+        settingLabels.put("global:oplus_customize_reduce_white_point_leval", "하드웨어 화이트 포인트 강도");
         LinearLayout box = optionBox(parent);
         LinearLayout head = new LinearLayout(activity);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -473,6 +480,7 @@ final class HiddenOptionsPanel {
         subHeading(body, "상단바 터치 맨 위로 스크롤 (재부팅 1회 필요)");
         settingToggle(body, "상단바 터치 맨 위로 스크롤 활성화 [Shizuku]", "oplus_customize_double_click_to_top_effect",
             HiddenOptions.Table.SYSTEM, "oplus_customize_double_click_to_top_effect", "1", "0", false);
+        settingLabels.put("system:oplus_scroll_to_top_white_list_key", "상단바 터치 맨 위로 스크롤 앱 목록");
         actionRow(body, "설치된 한국/글로벌 앱 화이트리스트에 추가 [Shizuku]",
             "카카오·네이버·에타·디시·유튜브·브라우저 등 설치된 앱을 자동 추가합니다. 적용 후 재부팅 1회가 필요합니다.",
             () -> runBg(() -> {
@@ -500,6 +508,7 @@ final class HiddenOptionsPanel {
     }
 
     private void buildIconBlacklistRow(LinearLayout parent) {
+        settingLabels.put("secure:icon_blacklist", "상태바 아이콘 개별 숨김");
         LinearLayout box = optionBox(parent);
         box.addView(label("상태바 아이콘 개별 숨김 [보안 설정]", 15, primary));
         TextView currentText = label("현재: -", 12, secondary);
@@ -628,6 +637,7 @@ final class HiddenOptionsPanel {
 
     private void settingToggle(LinearLayout parent, String title, String note,
             HiddenOptions.Table table, String key, String onVal, String offVal, boolean fallback, boolean warn) {
+        settingLabels.put(table.cli + ":" + key, stripBadge(title));
         LinearLayout box = optionBox(parent);
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -659,6 +669,7 @@ final class HiddenOptionsPanel {
 
     private void settingChoices(LinearLayout parent, String title, String note,
             HiddenOptions.Table table, String key, String[] labels, String[] values) {
+        settingLabels.put(table.cli + ":" + key, stripBadge(title));
         LinearLayout box = optionBox(parent);
         box.addView(label(title, 15, primary));
         TextView sub = label(note, 12, secondary);
@@ -695,7 +706,7 @@ final class HiddenOptionsPanel {
             chips[i] = chipButton(labelText, () ->
                 runBg(() -> {
                     HiddenOptions.Outcome out = HiddenOptions.runShell(
-                        title.replaceAll(" \\[.*]$", "") + ": " + labelText, cmd);
+                        stripBadge(title) + ": " + labelText, cmd);
                     if (out.ok() && "saturation".equals(stateKey) && matchVal != null) {
                         HiddenOptions.rememberShellState(activity, stateKey, matchVal);
                     }
@@ -836,14 +847,169 @@ final class HiddenOptionsPanel {
         return tv;
     }
 
+    private static String stripBadge(String title) {
+        return title.replaceAll(" \\[.*]$", "");
+    }
+
     private void confirmRestoreAll() {
-        int count = HiddenOptions.backupCount(activity);
-        new AlertDialog.Builder(activity)
-            .setTitle("고급 설정 원복")
-            .setMessage("이 메뉴에서 변경한 설정 " + count + "개를 원래 값으로 되돌리고, Shizuku가 연결되어 있으면 레터박스·블러·채도·HDR·투명 내비바 명령도 기본값으로 초기화합니다.")
-            .setPositiveButton("원복 실행", (d, w) -> runBg(() -> HiddenOptions.restoreAll(activity)))
-            .setNegativeButton("취소", null)
-            .show();
+        List<HiddenOptions.BackedUpSetting> backed = HiddenOptions.backedUpSettings(activity);
+        if (backed.isEmpty()) {
+            Toast.makeText(activity, "원복할 변경 기록이 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Map<String, HiddenOptions.BackedUpSetting> byId = new HashMap<>();
+        for (HiddenOptions.BackedUpSetting item : backed) byId.put(item.id(), item);
+
+        // Order backed-up settings in the same order they appear in the menus, then any remaining keys.
+        List<HiddenOptions.BackedUpSetting> ordered = new ArrayList<>();
+        for (String id : settingLabels.keySet()) {
+            HiddenOptions.BackedUpSetting item = byId.remove(id);
+            if (item != null) ordered.add(item);
+        }
+        ordered.addAll(byId.values());
+
+        int total = ordered.size();
+        int dialogBg = night ? 0xFF121214 : 0xFFF1F2F4;
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(round(dialogBg, dp(22)));
+        root.setPadding(dp(16), dp(18), dp(16), dp(16));
+
+        // Header row: title + subtitle + toggle-all pill
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headerTitles = new LinearLayout(activity);
+        headerTitles.setOrientation(LinearLayout.VERTICAL);
+        TextView titleView = label("원복할 옵션 선택", 18, primary);
+        titleView.setTypeface(null, Typeface.BOLD);
+        headerTitles.addView(titleView);
+        headerTitles.addView(label("원복할 항목만 켜둔 뒤 실행하세요.", 12, secondary));
+        header.addView(headerTitles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView toggleAllBtn = new TextView(activity);
+        toggleAllBtn.setTextSize(12);
+        toggleAllBtn.setTextColor(accentColor);
+        toggleAllBtn.setTypeface(null, Typeface.BOLD);
+        toggleAllBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        toggleAllBtn.setBackground(round(chipColor, dp(14)));
+        header.addView(toggleAllBtn);
+        root.addView(header);
+
+        // Scrollable card matching HiddenOptionsPanel's card/switch style
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(content, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        scrollLp.topMargin = dp(4);
+        scrollLp.bottomMargin = dp(12);
+        root.addView(scroll, scrollLp);
+
+        boolean[] checked = new boolean[total];
+        Switch[] switches = new Switch[total];
+        TextView confirmBtn = new TextView(activity);
+
+        Runnable syncSummary = () -> {
+            int selected = 0;
+            for (boolean c : checked) if (c) selected++;
+            toggleAllBtn.setText(selected == total ? "전체 해제" : "전체 선택");
+            confirmBtn.setText(selected > 0 ? "선택 원복 (" + selected + ")" : "선택 원복");
+            confirmBtn.setBackground(round(selected > 0 ? dangerColor : chipColor, dp(14)));
+            if (selected > 0) confirmBtn.setTextColor(0xFFFFFFFF);
+            else confirmBtn.setTextColor(secondary);
+        };
+
+        LinearLayout settingsCard = card(content);
+        TextView heading = label("변경된 설정 (" + total + ")", 13, accentColor);
+        heading.setTypeface(null, Typeface.BOLD);
+        settingsCard.addView(heading);
+        for (int i = 0; i < total; i++) {
+            int idx = i;
+            HiddenOptions.BackedUpSetting item = ordered.get(i);
+            String title = settingLabels.getOrDefault(item.id(), item.key());
+            String orig = item.original() == null ? "미설정(삭제)" : item.original();
+            if (orig.length() > 36) orig = orig.substring(0, 33) + "...";
+            checked[idx] = true;
+            switches[idx] = restoreSwitchRow(settingsCard, title, "원래 값: " + orig, secondary, true,
+                on -> { checked[idx] = on; syncSummary.run(); });
+        }
+
+        // Bottom action row: Cancel + Confirm pill buttons
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancelBtn = new TextView(activity);
+        cancelBtn.setText("취소");
+        cancelBtn.setTextSize(14);
+        cancelBtn.setTextColor(primary);
+        cancelBtn.setTypeface(null, Typeface.BOLD);
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        cancelBtn.setBackground(round(chipColor, dp(14)));
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cancelLp.rightMargin = dp(8);
+        actions.addView(cancelBtn, cancelLp);
+
+        confirmBtn.setTextSize(14);
+        confirmBtn.setTypeface(null, Typeface.BOLD);
+        confirmBtn.setGravity(Gravity.CENTER);
+        confirmBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        actions.addView(confirmBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(actions);
+
+        syncSummary.run();
+
+        AlertDialog dialog = new AlertDialog.Builder(activity).setView(root).create();
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        toggleAllBtn.setOnClickListener(v -> {
+            boolean allChecked = true;
+            for (boolean c : checked) {
+                if (!c) { allChecked = false; break; }
+            }
+            boolean next = !allChecked;
+            for (int i = 0; i < total; i++) {
+                checked[i] = next;
+                switches[i].setChecked(next);
+            }
+            syncSummary.run();
+        });
+        confirmBtn.setOnClickListener(v -> {
+            Set<String> selSettings = new HashSet<>();
+            for (int i = 0; i < total; i++) {
+                if (checked[i]) selSettings.add(ordered.get(i).id());
+            }
+            if (selSettings.isEmpty()) {
+                Toast.makeText(activity, "선택한 원복 항목이 없습니다.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dialog.dismiss();
+            runBg(() -> HiddenOptions.restoreSelected(activity, selSettings));
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        }
+    }
+
+    private Switch restoreSwitchRow(LinearLayout parent, String title, String subtitle, int subtitleColor,
+            boolean initial, java.util.function.Consumer<Boolean> onChanged) {
+        LinearLayout box = optionBox(parent);
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titles = new LinearLayout(activity);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.addView(label(title, 15, primary));
+        titles.addView(label(subtitle, 12, subtitleColor));
+        row.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sw = new Switch(activity);
+        sw.setChecked(initial);
+        sw.setOnCheckedChangeListener((btn, isChecked) -> onChanged.accept(isChecked));
+        row.addView(sw);
+        box.addView(row);
+        box.setOnClickListener(v -> sw.toggle());
+        return sw;
     }
 
     private interface Task { HiddenOptions.Outcome run(); }

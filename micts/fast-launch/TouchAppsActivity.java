@@ -52,7 +52,7 @@ public final class TouchAppsActivity extends Activity {
     static final int PICK_TARGET = 1, PICK_DOUBLE = 2, PICK_ROTATION = 3;
     /** 길게 눌러 앱 열기 (전원 버튼) and 두 번 눌러 앱 열기 (Power Bridge). */
     static final int PICK_POWER = 4, PICK_BRIDGE = 5, PICK_RENDER_SCALE = 6;
-    static final int PICK_DEBLOAT = 7;
+    static final int PICK_DEBLOAT = 7, PICK_CUTOUT = 8;
     /** Keys of the built-in choices: Circle to Search is the empty component, as MainActivity.cts reads it. */
     private static final String KEY_CTS = "", KEY_NONE = "\u0000none", KEY_ALL = "\u0000all";
     private static final String CTS_LABEL = "서클 투 서치", NONE_LABEL = "아무것도 하지 않기";
@@ -141,6 +141,7 @@ public final class TouchAppsActivity extends Activity {
         } else if (pick == PICK_POWER) current = BarService.target(this, BarService.POWER_TARGET);
         else if (pick == PICK_BRIDGE) current = BarService.target(this, BarService.BRIDGE_TARGET);
         else if (pick == PICK_ROTATION) rotations = BarService.rotationApps(this);
+        else if (pick == PICK_CUTOUT) chosen.addAll(Tweaks.cutoutApps(this));
         else if (pick == 0) chosen.addAll(BarService.touchApps(this));
         if (state != null && pick == PICK_DEBLOAT) {
             debloatTab = Math.min(Math.max(state.getInt("debloat_tab"), 0), DEBLOAT_TABS.length - 1);
@@ -189,7 +190,8 @@ public final class TouchAppsActivity extends Activity {
             : pick == PICK_POWER ? "길게 누르면 열 기능" : pick == PICK_BRIDGE ? "두 번 누르면 열 기능"
             : pick == PICK_ROTATION ? "전체화면 화면 회전 설정"
             : pick == PICK_RENDER_SCALE ? "앱별 렌더링 해상도 조절"
-            : pick == PICK_DEBLOAT ? "디블로트" : "하단 영역 인식 강제 사용 앱");
+            : pick == PICK_DEBLOAT ? "디블로트"
+            : pick == PICK_CUTOUT ? "상하 회전 호환성 개선" : "하단 영역 인식 강제 사용 앱");
         title.setTextSize(22); title.setTextColor(primary);
         title.setTypeface(null, Typeface.BOLD);
         title.setPadding(dp(16), 0, 0, 0);
@@ -246,11 +248,84 @@ public final class TouchAppsActivity extends Activity {
             : pick == PICK_ROTATION ? "전체 화면일 때만 적용되며, '다른 앱 위에 표시' 권한이 필요합니다. 앱별 설정이 '모든 앱'보다 우선하며, 기기 로그 권한도 필요합니다."
             : pick == PICK_RENDER_SCALE ? "배율은 가로·세로 각각에 적용됩니다. 적용 후 해당 앱을 다시 열어주세요. 일부 앱에서는 효과가 다를 수 있습니다."
             : pick == PICK_DEBLOAT ? "여러 앱을 한 번에 처리하려면 체크하세요. 앱을 누르면 자세한 안내가 나옵니다. 분류는 Universal Debloat List의 커뮤니티 평가입니다."
+            : pick == PICK_CUTOUT ? "상하 회전 상태에서 일부 앱에 검은색 레터박스가 나타나는 현상을 개선합니다.\n변경 후 해당 앱을 다시 열어주세요."
             : "켠 앱이 화면에 있을 때만 ColorOS 기본 바 대신 하단 터치 영역으로 실행합니다.");
         if (pick == PICK_ROTATION) hint.setText(bold(hint.getText(), "전체 화면", "다른 앱 위에 표시", "기기 로그"));
         hint.setTextSize(14); hint.setTextColor(secondary);
         hint.setPadding(dp(4), dp(12), dp(4), 0);
         root.addView(hint);
+        if (pick == PICK_CUTOUT) {
+            LinearLayout panel = new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackground(round(cardColor, dp(18)));
+            panel.setPadding(dp(16), dp(10), dp(16), dp(12));
+            Switch autoSwitch = new Switch(this);
+            autoSwitch.setText("새 앱 설치 시 자동 등록");
+            autoSwitch.setTextSize(16);
+            autoSwitch.setTextColor(primary);
+            autoSwitch.setMinHeight(dp(44));
+            autoSwitch.setChecked(Tweaks.cutoutAuto(this));
+            autoSwitch.setOnCheckedChangeListener((btn, checked) -> {
+                if (checked && !BootRecovery.permitted(this)) {
+                    btn.setChecked(false);
+                    android.widget.Toast.makeText(this, "보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Tweaks.setCutoutAuto(this, checked);
+            });
+            panel.addView(autoSwitch, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout actions = new LinearLayout(this);
+            actions.setPadding(0, dp(6), 0, 0);
+            TextView enableAll = new TextView(this);
+            enableAll.setText("서드파티 전체 켜기"); enableAll.setTextSize(14); enableAll.setTextColor(0xFFFFFFFF);
+            enableAll.setTypeface(null, Typeface.BOLD); enableAll.setGravity(Gravity.CENTER);
+            enableAll.setBackground(round(0xFF0A84FF, dp(14)));
+            enableAll.setPadding(dp(12), dp(10), dp(12), dp(10));
+            enableAll.setOnClickListener(v -> {
+                if (!BootRecovery.permitted(this)) {
+                    android.widget.Toast.makeText(this, "보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Set<String> merged = new HashSet<>(chosen);
+                merged.addAll(Tweaks.thirdPartyPackages(this));
+                if (!Tweaks.setCutoutApps(this, merged)) {
+                    android.widget.Toast.makeText(this, "설정을 적용하지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                chosen.clear(); chosen.addAll(merged);
+                Tweaks.setCutoutAuto(this, true);
+                autoSwitch.setChecked(true);
+                render();
+                android.widget.Toast.makeText(this, "서드파티 앱 " + chosen.size() + "개 적용 · 실행 중인 앱은 재실행해주세요.", android.widget.Toast.LENGTH_LONG).show();
+            });
+            LinearLayout.LayoutParams lpOn = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lpOn.rightMargin = dp(8);
+            actions.addView(enableAll, lpOn);
+            TextView clearAll = new TextView(this);
+            clearAll.setText("전체 해제"); clearAll.setTextSize(14); clearAll.setTextColor(primary);
+            clearAll.setTypeface(null, Typeface.BOLD); clearAll.setGravity(Gravity.CENTER);
+            clearAll.setBackground(round(pageColor, dp(14)));
+            clearAll.setPadding(dp(12), dp(10), dp(12), dp(10));
+            clearAll.setOnClickListener(v -> {
+                if (!BootRecovery.permitted(this)) {
+                    android.widget.Toast.makeText(this, "보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (!Tweaks.disableAllCutout(this)) {
+                    android.widget.Toast.makeText(this, "설정을 해제하지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                chosen.clear();
+                autoSwitch.setChecked(false);
+                render();
+                android.widget.Toast.makeText(this, "모두 해제했습니다.", android.widget.Toast.LENGTH_SHORT).show();
+            });
+            actions.addView(clearAll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            panel.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.topMargin = dp(10);
+            root.addView(panel, plp);
+        }
         if (pick == PICK_RENDER_SCALE) {
             scaleStatus = new TextView(this);
             scaleStatus.setTextSize(14); scaleStatus.setTextColor(secondary);
@@ -693,7 +768,7 @@ public final class TouchAppsActivity extends Activity {
     /** A system app already chosen or set stays listed while system apps are hidden. */
     private boolean kept(App app) {
         if (pick == PICK_RENDER_SCALE) return RenderScale.managed(this, app.name);
-        return pick == 0 ? chosen.contains(app.name) : pick == PICK_ROTATION ? rotations.containsKey(app.name) : isCurrent(app);
+        return (pick == 0 || pick == PICK_CUTOUT) ? chosen.contains(app.name) : pick == PICK_ROTATION ? rotations.containsKey(app.name) : isCurrent(app);
     }
 
     private void render() {
@@ -738,7 +813,7 @@ public final class TouchAppsActivity extends Activity {
             }
             return;
         }
-        if (pick != 0) { renderPick(); return; }
+        if (pick != 0 && pick != PICK_CUTOUT) { renderPick(); return; }
         // Chosen apps (as they were when the screen opened or the search changed), then the rest, filtered by the search.
         List<App> on = new ArrayList<>(), off = new ArrayList<>();
         for (App app : apps) {
@@ -1465,14 +1540,30 @@ public final class TouchAppsActivity extends Activity {
             cell.setOnClickListener(v -> { if (pick == PICK_RENDER_SCALE) scaleDialog(app); else rotationDialog(app, value); });
             return cell;
         }
-        CompoundButton mark = pick != 0 ? new RadioButton(this) : new Switch(this);
-        mark.setChecked(pick != 0 ? isCurrent(app) : chosen.contains(app.name));
+        boolean multiSwitch = pick == 0 || pick == PICK_CUTOUT;
+        CompoundButton mark = !multiSwitch ? new RadioButton(this) : new Switch(this);
+        mark.setChecked(!multiSwitch ? isCurrent(app) : chosen.contains(app.name));
         mark.setClickable(false); mark.setFocusable(false); // the whole cell toggles
         cell.addView(mark);
         cell.setContentDescription(app.label);
         cell.setOnClickListener(v -> {
-            if (pick != 0) { choose(app); return; }
+            if (!multiSwitch) { choose(app); return; }
             boolean now = !chosen.contains(app.name);
+            if (pick == PICK_CUTOUT) {
+                if (!BootRecovery.permitted(this)) {
+                    android.widget.Toast.makeText(this, "보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Set<String> next = new HashSet<>(chosen);
+                if (now) next.add(app.name); else next.remove(app.name);
+                if (!Tweaks.setCutoutApps(this, next)) {
+                    android.widget.Toast.makeText(this, "설정을 적용하지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                chosen.clear(); chosen.addAll(next);
+                mark.setChecked(now);
+                return;
+            }
             if (now) chosen.add(app.name); else chosen.remove(app.name);
             mark.setChecked(now);
             preferences.edit().putStringSet(BarService.TOUCH_APPS, new HashSet<>(chosen)).apply();

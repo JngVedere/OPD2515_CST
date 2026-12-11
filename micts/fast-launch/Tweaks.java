@@ -282,6 +282,108 @@ final class Tweaks {
         setSecure(context, SYSTEM_OPT, false);
         setAnimationScale(context, 1f);
         releaseRefreshRate(context);
+        resetCutout(context);
+    }
+
+    // --- Camera cutout letterbox removal (180° reverse portrait) ------------------------------------------------------
+
+    /** ColorOS OplusDisplayCompatUtils key: comma-separated packages forced to OPLUS_LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHOW (5). */
+    static final String CUTOUT_IMMERSIVE_KEY = "key_display_immersive_local_apps";
+    static final String CUTOUT_AUTO = "cutout_auto_new_apps";
+    private static final String CUTOUT_TOUCHED = "cutout_touched";
+
+    static java.util.Set<String> parsePackageCsv(String csv) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (csv == null || csv.isEmpty()) return out;
+        for (String part : csv.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) out.add(trimmed);
+        }
+        return out;
+    }
+
+    static String formatPackageCsv(java.util.Collection<String> pkgs) {
+        if (pkgs == null || pkgs.isEmpty()) return "";
+        java.util.Set<String> clean = new java.util.LinkedHashSet<>();
+        for (String pkg : pkgs) {
+            if (pkg == null) continue;
+            String trimmed = pkg.trim();
+            if (!trimmed.isEmpty()) clean.add(trimmed);
+        }
+        return String.join(",", clean);
+    }
+
+    static java.util.Set<String> cutoutApps(Context context) {
+        try { return parsePackageCsv(Settings.Global.getString(context.getContentResolver(), CUTOUT_IMMERSIVE_KEY)); }
+        catch (RuntimeException unreadable) { return new java.util.LinkedHashSet<>(); }
+    }
+
+    static boolean setCutoutApps(Context context, java.util.Collection<String> pkgs) {
+        String value = formatPackageCsv(pkgs);
+        if (!putGlobal(context, CUTOUT_IMMERSIVE_KEY, value)) return false;
+        prefs(context).edit().putBoolean(CUTOUT_TOUCHED, true).apply();
+        return true;
+    }
+
+    static boolean cutoutAuto(Context context) { return prefs(context).getBoolean(CUTOUT_AUTO, false); }
+    static void setCutoutAuto(Context context, boolean on) { prefs(context).edit().putBoolean(CUTOUT_AUTO, on).apply(); }
+    static boolean cutoutActive(Context context) { return cutoutAuto(context) || !cutoutApps(context).isEmpty(); }
+
+    private static boolean isCutoutCandidate(Context context, ApplicationInfo info) {
+        if (info == null || info.packageName == null || context.getPackageName().equals(info.packageName)) return false;
+        String pkg = info.packageName;
+        if (pkg.startsWith("com.oplus.") || pkg.startsWith("com.coloros.") || pkg.startsWith("com.heytap.")
+                || pkg.startsWith("com.oppo.") || pkg.startsWith("com.oneplus.")) return false;
+        boolean sys = (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        boolean updatedSys = (info.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
+        return !sys || updatedSys;
+    }
+
+    /** Installed third-party (and non-Oplus updated system) launchable apps eligible for cutout expansion. */
+    static java.util.Set<String> thirdPartyPackages(Context context) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        PackageManager pm = context.getPackageManager();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(launcher, 0)) {
+            if (ri.activityInfo == null || ri.activityInfo.applicationInfo == null) continue;
+            if (isCutoutCandidate(context, ri.activityInfo.applicationInfo)) out.add(ri.activityInfo.packageName);
+        }
+        return out;
+    }
+
+    /** One-tap enable: adds all installed third-party apps and enables auto-registration for new installs. */
+    static boolean enableAllThirdPartyCutout(Context context) {
+        java.util.Set<String> merged = cutoutApps(context);
+        merged.addAll(thirdPartyPackages(context));
+        if (!setCutoutApps(context, merged)) return false;
+        setCutoutAuto(context, true);
+        return true;
+    }
+
+    /** One-tap disable: clears the immersive list and turns off auto-registration. */
+    static boolean disableAllCutout(Context context) {
+        if (!setCutoutApps(context, java.util.Collections.emptyList())) return false;
+        setCutoutAuto(context, false);
+        return true;
+    }
+
+    /** Auto-registers a brand-new user app when cutoutAuto is enabled. */
+    static void onPackageInstalled(Context context, String pkg) {
+        if (!cutoutAuto(context) || pkg == null || pkg.isEmpty()) return;
+        try {
+            ApplicationInfo info = context.getPackageManager().getApplicationInfo(pkg, 0);
+            if (!isCutoutCandidate(context, info)) return;
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) { return; }
+        java.util.Set<String> current = cutoutApps(context);
+        if (current.add(pkg)) setCutoutApps(context, current);
+    }
+
+    static boolean resetCutout(Context context) {
+        SharedPreferences p = prefs(context);
+        boolean touched = p.getBoolean(CUTOUT_TOUCHED, false);
+        if (touched && !putGlobal(context, CUTOUT_IMMERSIVE_KEY, "")) return false;
+        p.edit().remove(CUTOUT_AUTO).remove(CUTOUT_TOUCHED).apply();
+        return true;
     }
 
     // --- Developer options --------------------------------------------------------------------------------------------

@@ -60,7 +60,7 @@ public final class SetupActivity extends Activity {
     private SharedPreferences preferences;
     /** The whole 터치 영역 block: shown only with 하단 영역 인식 (refresh). */
     private LinearLayout touchAreaBlock;
-    private Switch runSwitch, tapReplaySwitch, recentSwitch, bootSwitch, powerSwitch, overlaySwitch, miniSwitch;
+    private Switch runSwitch, tapReplaySwitch, recentSwitch, bootSwitch, powerSwitch, overlaySwitch, miniSwitch, rot180Switch, cutoutSwitch;
     private android.view.View miniSettingsRow;
     private LinearLayout touchAreaOptions, areaCustomization, areaDirections;
     private boolean areaPreviewResumed;
@@ -606,7 +606,7 @@ public final class SetupActivity extends Activity {
         buildProtection();
         body = advancedPage;
         section = body;
-        pageTitle("고급 설정");
+        pageTitle("고급 설정", false);
         hiddenOptionsPanel = new HiddenOptionsPanel(this);
         advancedPage.addView(hiddenOptionsPanel.view, new LinearLayout.LayoutParams(-1, -2));
         body = developerPage;
@@ -711,8 +711,10 @@ public final class SetupActivity extends Activity {
         else Toast.makeText(this, "개선 서비스 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
     }
 
-    /** Large page title, laid out like the home page's header, with its own Detail / Compact switch (user request). */
-    private void pageTitle(String label) {
+    /** Large page title, laid out like the home page's header, with an optional Detail / Compact switch. */
+    private void pageTitle(String label) { pageTitle(label, true); }
+
+    private void pageTitle(String label, boolean showDetailSwitch) {
         TextView title = text(label, 30);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         title.setTextColor(night ? 0xFFF2F2F2 : 0xFF1C1C1E);
@@ -721,14 +723,15 @@ public final class SetupActivity extends Activity {
         header.setPadding(dp(4), dp(28), 0, 0);
         header.setGravity(android.view.Gravity.CENTER_VERTICAL);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        header.addView(detailSwitch(), new LinearLayout.LayoutParams(dp(108), dp(32)));
+        if (showDetailSwitch) header.addView(detailSwitch(), new LinearLayout.LayoutParams(dp(108), dp(32)));
         body.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private void buildAlerts() {
         section("알림");
+        boolean notify = getSystemService(NotificationManager.class).areNotificationsEnabled();
         // Small "테스트" button beside the switch instead of a full-width button (user request).
-        islandAlert = toggle("카메라 섬에 표시", Alerts.wanted(this, Alerts.ISLAND),
+        islandAlert = toggle("카메라 섬에 표시", notify && Alerts.wanted(this, Alerts.ISLAND) && Alerts.islandAllowed(this),
             (view, checked) -> alertChanged(Alerts.ISLAND, checked), "테스트", this::testIsland);
         text("기기 로그와 접근성 연결 알림을 카메라 옆 캡슐에도 띄웁니다.\n"
             + "이 앱 알림 설정에서 '라이브 알림에 라이브 업데이트 표시'를 켜주세요.\n"
@@ -738,7 +741,7 @@ public final class SetupActivity extends Activity {
             + "이 앱이 앞에 있으면 섬이 보이지 않아, 이 화면이 부동창으로 바뀝니다.\n"
             + "창을 누르면 다시 조작할 수 있습니다.", 14);
         divider(section);
-        logAlert = toggle("기기 로그 권한 알림 받기", Alerts.wanted(this, Alerts.LOG),
+        logAlert = toggle("기기 로그 권한 알림 받기", notify && Alerts.wanted(this, Alerts.LOG),
             (view, checked) -> alertChanged(Alerts.LOG, checked), "알림이 뜨기까지 최대 60초가 걸릴 수 있습니다.");
         text("기기 로그가 필요한 옵션(ColorOS 기본 바, 전원 버튼, 하단 영역 로그 감지, 앱별 화면 회전 등)이 켜져 있을 때 알려줍니다.\n"
             + "· 권한이 없을 때\n"
@@ -747,7 +750,7 @@ public final class SetupActivity extends Activity {
             + "알림을 누르면 바로 기기 로그 확인 창이 뜹니다.\n"
             + "ADB 권한이 없을 때는 설정 화면이 열립니다.", 14);
         divider(section);
-        accessibilityAlert = toggle("접근성 연결 알림 받기", Alerts.wanted(this, Alerts.ACCESSIBILITY),
+        accessibilityAlert = toggle("접근성 연결 알림 받기", notify && Alerts.wanted(this, Alerts.ACCESSIBILITY),
             (view, checked) -> alertChanged(Alerts.ACCESSIBILITY, checked),
             "접근성 연결이 끊긴 상태가 약 3초 동안 유지되면 알려줍니다.");
         text("접근성을 사용하는 기능이 켜져 있을 때 연결이 끊기거나, 재부팅 후 접근성 복구에 실패하면 알려줍니다.\n"
@@ -756,7 +759,7 @@ public final class SetupActivity extends Activity {
             + "'접근성 없이 실행' 모드에서는 연결 끊김 알림을 보내지 않습니다.\n"
             + "앱이 강제 종료된 경우에는 알림이 표시되지 않을 수 있습니다.", 14);
         divider(section);
-        updateAlert = toggle("업데이트 알림 받기", Alerts.wanted(this, Alerts.UPDATE),
+        updateAlert = toggle("업데이트 알림 받기", notify && Alerts.wanted(this, Alerts.UPDATE),
             (view, checked) -> alertChanged(Alerts.UPDATE, checked),
             "새 버전은 24시간에 한 번 확인합니다.\n알림이 뜨기까지 최대 24시간이 걸릴 수 있습니다.");
         text("24시간에 한 번 GitHub에서 새 버전을 확인합니다.\n"
@@ -897,6 +900,7 @@ public final class SetupActivity extends Activity {
         }
         Alerts.scheduleUpdateCheck(this);
         if (!checked) return;
+        syncAlertSwitches(); // Appear off while the required system permission is missing.
         // The capsule also needs this app's Live Updates switch (ColorOS: off by default); open it when it is off.
         if (Alerts.ISLAND.equals(key) && Build.VERSION.SDK_INT >= 36 && !Alerts.islandAllowed(this)
                 && getSystemService(NotificationManager.class).areNotificationsEnabled()) { openPromotionSettings(); return; }
@@ -1058,17 +1062,15 @@ public final class SetupActivity extends Activity {
                 enableFirstAlerts();
             return;
         }
-        if (request != NOTIFY_REQUEST || (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)) return;
-        // Denied: the alerts cannot be shown, so their switches turn off. Once Android stops asking, open settings.
-        preferences.edit().putBoolean(Alerts.LOG, false).putBoolean(Alerts.UPDATE, false).putBoolean(Alerts.ISLAND, false)
-            .putBoolean(Alerts.ACCESSIBILITY, false).apply();
-        Alerts.accessibilityRestored(this);
-        Alerts.scheduleAccessibilityCheck(this, false);
-        Alerts.scheduleUpdateCheck(this);
-        setSynced(logAlert, false);
-        setSynced(accessibilityAlert, false);
-        setSynced(updateAlert, false);
-        setSynced(islandAlert, false);
+        if (request != NOTIFY_REQUEST) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            Alerts.scheduleAccessibilityCheck(this, false);
+            Alerts.scheduleUpdateCheck(this);
+            syncAlertSwitches();
+            return;
+        }
+        // Denied: keep the saved preferences on, but show every switch as off until notification permission is granted.
+        syncAlertSwitches();
         if (!shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) openNotificationSettings();
         else Toast.makeText(this, "알림 권한이 없어 알림을 켜지 않았습니다.", Toast.LENGTH_SHORT).show();
     }
@@ -2140,7 +2142,7 @@ public final class SetupActivity extends Activity {
 
     /** 편의 기능 (user request: its own section, was part of 고급): settings this app changes itself. */
     private void buildToolCategories() {
-        section("화면 · 디스플레이");
+        section("디스플레이");
         actionRow("화면 더 어둡게", () -> openPage("com.android.settings.Settings$ReduceBrightColorsSettingsActivity"));
         divider(section);
         actionRow("전역 최대 주사율 설정", this::refreshRateDialog);
@@ -2148,10 +2150,55 @@ public final class SetupActivity extends Activity {
         actionRow("애니메이션 배율", this::animationScaleDialog);
         divider(section);
         toggle("자동 회전 제안 끄기", !Tweaks.secureOn(this, Tweaks.ROTATION_SUGGESTIONS, true),
-            (view, checked) -> tweakSecure(view, Tweaks.ROTATION_SUGGESTIONS, !checked, checked));
+            (view, checked) -> { tweakSecure(view, Tweaks.ROTATION_SUGGESTIONS, !checked, checked); BarService.refreshConfiguration(); });
         text("화면을 돌렸을 때 모서리에 뜨는 회전 버튼을 숨깁니다.\n보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", 14);
+        divider(section);
+        rot180Switch = toggle("상하 회전 허용", BarService.rotation180(this), (view, checked) -> {
+            if (syncing) return;
+            if (checked && !BootRecovery.permitted(this)) {
+                setSynced(rot180Switch, false);
+                Toast.makeText(this, "보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (checked && BarService.overlayMode(this) && !Settings.canDrawOverlays(this)) {
+                setSynced(rot180Switch, false);
+                openOverlayPermission();
+                return;
+            }
+            BarService.setRotation180(this, checked);
+            refresh();
+        });
+        text("평소에는 시스템 자동회전을 그대로 쓰고, 기기를 180°로 뒤집었을 때만 회전 설정을 전환합니다.\n"
+            + "회전 잠금 상태에서는 화면을 고정한 채 모서리 회전 제안 버튼으로 180° 전환할 수 있습니다.\n"
+            + "보안 설정 쓰기 권한(최초 ADB 설정)이 필요하며, 잠금 화면이나 전체 화면 강제 회전 중에는 동작하지 않습니다.", 14);
+        cutoutSwitch = toggle("상하 회전 호환성 개선", Tweaks.cutoutActive(this), (view, checked) -> {
+            if (syncing) return;
+            if (checked && !BootRecovery.permitted(this)) {
+                setSynced(cutoutSwitch, false);
+                Toast.makeText(this, "보안 설정 쓰기 권한(최초 ADB 설정)이 필요합니다.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            boolean ok = checked ? Tweaks.enableAllThirdPartyCutout(this) : Tweaks.disableAllCutout(this);
+            if (!ok) {
+                setSynced(cutoutSwitch, !checked);
+                Toast.makeText(this, "설정을 적용하지 못했습니다. 보안 설정 쓰기 권한을 확인해주세요.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            Toast.makeText(this, checked
+                ? "서드파티 앱 전체 적용 및 새 앱 자동 등록을 켰습니다. 실행 중인 앱은 다시 열어주세요."
+                : "상하 회전 호환성 개선 설정을 모두 해제했습니다.", Toast.LENGTH_LONG).show();
+            refresh();
+        }, "앱별 설정", () -> startActivity(new Intent(this, TouchAppsActivity.class).putExtra(TouchAppsActivity.EXTRA_PICK, TouchAppsActivity.PICK_CUTOUT)));
+        LinearLayout cutoutRow = (LinearLayout) section.getChildAt(section.getChildCount() - 1);
+        ((LinearLayout.LayoutParams) cutoutRow.getLayoutParams()).leftMargin = dp(20);
+        ((TextView) cutoutRow.getChildAt(0)).setTextSize(16);
+        TextView cutoutInfo = text("180° 회전 시 카메라 영역에 생기는 검은 레터박스를 없애 화면 끝까지 채웁니다.\n"
+            + "스위치를 켜면 설치된 서드파티 앱 전체에 일괄 적용되며, 새 앱을 설치하면 자동 등록됩니다.\n"
+            + "'앱별 설정'에서 개별 앱 켜기·끄기와 자동 등록 여부를 조절할 수 있습니다.\n"
+            + "보안 설정 쓰기 권한이 필요하며, 이미 실행 중인 앱은 재실행 시 반영됩니다.", 14);
+        ((LinearLayout.LayoutParams) cutoutInfo.getLayoutParams()).leftMargin = dp(20);
 
-        section("상태바 · 빠른 실행");
+        section("상단 알림창");
         LinearLayout tilesRow = new LinearLayout(this);
         tilesRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
         tilesRow.setMinimumHeight(dp(56));
@@ -2174,7 +2221,7 @@ public final class SetupActivity extends Activity {
         divider(section);
         actionRow("플래시 알림", () -> openPage("com.android.settings.Settings$FlashNotificationsActivity"));
 
-        section("기기 · 개발자");
+        section("기기 설정");
         actionRow("기기 이름 변경", false, "네트워크 연결 없이 기기 이름을 변경합니다.\n검열을 우회하여 기기 이름 설정이 가능합니다.", this::renameDevice);
         text("온라인 인증 없이 기기 이름을 바꿉니다.\n블루투스와 핫스팟 이름도 함께 바뀝니다.", 14);
         divider(section);
@@ -2197,7 +2244,7 @@ public final class SetupActivity extends Activity {
 
     /** 보호 tab: ads/privacy, app permissions/security shortcuts, and app management. */
     private void buildProtection() {
-        section("광고 · 개인정보");
+        section("개인정보");
         actionRow("광고 추적", () -> {
             Intent intent = new Intent("oplus.intent.action.settings.OAID_MAIN").setPackage("com.android.settings");
             if (!Tweaks.start(this, intent))
@@ -2220,7 +2267,7 @@ public final class SetupActivity extends Activity {
         section.addView(adsRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         text("OPPO 설치 프로그램의 추천·광고 페이지를 동결합니다.\nShizuku가 켜져 있으면 바로 바뀌고,\n아니면 필요한 ADB 명령을 안내합니다.", 14);
 
-        section("앱 권한 · 보안");
+        section("권한 설정");
         actionRow("다른 앱 위에 표시 설정", false, "일부 앱은 다른 앱 위에 표시로 광고를 띄웁니다.", () -> {
             if (!Tweaks.start(this, new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)))
                 Toast.makeText(this, "이 기기에서는 이 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
@@ -2242,80 +2289,181 @@ public final class SetupActivity extends Activity {
         actionRow("앱 배터리 사용량 설정", () -> openPage("com.android.settings.Settings$AppBatteryUsageActivity"));
     }
 
-    private void miniSettingsDialog() {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("초소형화 설정");
-        Context ui = builder.getContext();
-        LinearLayout panel = new LinearLayout(ui);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(24), dp(8), dp(24), 0);
-        Switch round = new Switch(ui);
-        round.setText("모서리 라운딩"); round.setTextSize(16);
-        round.setChecked(MiniWindow.rounded(this));
-        panel.addView(round);
-        LinearLayout roundControls = new LinearLayout(ui);
-        roundControls.setOrientation(LinearLayout.VERTICAL);
-        TextView radiusLabel = new TextView(ui);
-        radiusLabel.setTextSize(14);
-        radiusLabel.setTextColor(secondary);
-        roundControls.addView(radiusLabel);
-        SeekBar radiusSlider = new SeekBar(ui);
-        radiusSlider.setContentDescription("라운딩 반지름");
-        roundControls.addView(radiusSlider, new LinearLayout.LayoutParams(-1, dp(48)));
-        roundControls.setVisibility(round.isChecked() ? android.view.View.VISIBLE : android.view.View.GONE);
-        panel.addView(roundControls);
-        TextView sizeTitle = new TextView(ui);
-        sizeTitle.setText("초소형 화면 크기"); sizeTitle.setTextSize(16); sizeTitle.setPadding(0, dp(16), 0, 0);
-        panel.addView(sizeTitle);
-        LinearLayout controls = new LinearLayout(ui);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        String[] names = {"작게", "기본", "크게", "아주 크게"};
-        RadioGroup group = new RadioGroup(ui);
-        boolean useCustom = MiniWindow.usesCustomScale(this);
-        int selected = MiniWindow.scale(this);
-        for (int i = 0; i < MiniWindow.SCALES.length; i++) {
-            int percent = MiniWindow.SCALES[i];
-            RadioButton option = new RadioButton(ui);
-            option.setId(i + 1); option.setText(miniScaleLabel(names[i], percent));
-            option.setTextSize(16); option.setMinHeight(dp(48));
-            group.addView(option);
-            if (!useCustom && percent == selected) group.check(option.getId());
+    private int dialogChipColor() { return night ? 0xFF2C2C2E : 0xFFE9ECF0; }
+    private int dialogAccentColor() { return night ? 0xFF5EA8FF : 0xFF1E6CF6; }
+
+    private android.graphics.drawable.GradientDrawable roundBox(int color, int radiusDp) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private LinearLayout unifiedDialogRoot(String title, String subtitle) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(roundBox(night ? 0xFF121214 : 0xFFF1F2F4, 22));
+        root.setPadding(dp(16), dp(18), dp(16), dp(16));
+        TextView titleView = phrase(new TextView(this));
+        titleView.setText(title); titleView.setTextSize(18); titleView.setTextColor(primary);
+        titleView.setTypeface(null, android.graphics.Typeface.BOLD);
+        root.addView(titleView);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = phrase(new TextView(this));
+            sub.setText(subtitle); sub.setTextSize(12); sub.setTextColor(secondary);
+            sub.setPadding(0, dp(2), 0, 0);
+            root.addView(sub);
         }
+        return root;
+    }
 
-        RadioButton custom = new RadioButton(ui);
-        custom.setId(MiniWindow.SCALES.length + 1);
-        custom.setText(miniScaleLabel("커스텀", MiniWindow.customScale(this)));
-        custom.setTextSize(16); custom.setMinHeight(dp(48));
-        group.addView(custom);
-        if (useCustom) group.check(custom.getId());
-        controls.addView(group);
+    private LinearLayout dialogCard(LinearLayout parent) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundBox(cardColor, 18));
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        parent.addView(box, lp);
+        return box;
+    }
 
-        SeekBar slider = new SeekBar(ui);
+    private void dialogDivider(LinearLayout parent) {
+        android.view.View line = new android.view.View(this);
+        line.setBackgroundColor(night ? 0xFF2C2C2E : 0xFFE5E7EB);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        lp.topMargin = dp(8); lp.bottomMargin = dp(8);
+        parent.addView(line, lp);
+    }
+
+    private TextView dialogButton(String text, boolean primaryAction) {
+        TextView btn = phrase(new TextView(this));
+        btn.setText(text); btn.setTextSize(14);
+        btn.setTypeface(null, android.graphics.Typeface.BOLD);
+        btn.setGravity(android.view.Gravity.CENTER);
+        btn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        btn.setBackground(roundBox(primaryAction ? dialogAccentColor() : dialogChipColor(), 14));
+        if (primaryAction) btn.setTextColor(0xFFFFFFFF); else btn.setTextColor(primary);
+        return btn;
+    }
+
+    private void styleDialogChip(TextView chip, boolean active) {
+        chip.setBackground(roundBox(active ? dialogAccentColor() : dialogChipColor(), 12));
+        chip.setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        if (active) chip.setTextColor(0xFFFFFFFF); else chip.setTextColor(primary);
+    }
+
+    private AlertDialog showUnifiedDialog(LinearLayout root, boolean showKeyboard) {
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(root).create();
+        if (showKeyboard && dialog.getWindow() != null)
+            dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dialog.show();
+        if (dialog.getWindow() != null)
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        return dialog;
+    }
+
+    private void miniSettingsDialog() {
+        LinearLayout root = unifiedDialogRoot("초소형화 설정", "초소형 창의 모서리와 크기를 조절합니다.");
+        ScrollView scroll = new ScrollView(this);
+        scroll.setOverScrollMode(android.view.View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(content, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        scrollLp.bottomMargin = dp(12);
+        root.addView(scroll, scrollLp);
+
+        // Card 1: corner rounding
+        LinearLayout roundCard = dialogCard(content);
+        LinearLayout roundRow = new LinearLayout(this);
+        roundRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView roundTitle = phrase(new TextView(this));
+        roundTitle.setText("모서리 라운딩"); roundTitle.setTextSize(15); roundTitle.setTextColor(primary);
+        roundRow.addView(roundTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch round = new Switch(this);
+        round.setChecked(MiniWindow.rounded(this));
+        roundRow.addView(round);
+        roundRow.setOnClickListener(v -> round.toggle());
+        roundCard.addView(roundRow);
+
+        LinearLayout roundControls = new LinearLayout(this);
+        roundControls.setOrientation(LinearLayout.VERTICAL);
+        dialogDivider(roundControls);
+        TextView radiusLabel = phrase(new TextView(this));
+        radiusLabel.setTextSize(12); radiusLabel.setTextColor(secondary);
+        roundControls.addView(radiusLabel);
+        SeekBar radiusSlider = new SeekBar(this);
+        radiusSlider.setContentDescription("라운딩 반지름");
+        roundControls.addView(radiusSlider, new LinearLayout.LayoutParams(-1, dp(40)));
+        roundControls.setVisibility(round.isChecked() ? android.view.View.VISIBLE : android.view.View.GONE);
+        roundCard.addView(roundControls);
+
+        // Card 2: window scale + preview
+        LinearLayout sizeCard = dialogCard(content);
+        TextView sizeTitle = phrase(new TextView(this));
+        sizeTitle.setText("초소형 화면 크기"); sizeTitle.setTextSize(15); sizeTitle.setTextColor(primary);
+        sizeCard.addView(sizeTitle);
+        TextView sizeSub = phrase(new TextView(this));
+        sizeSub.setTextSize(12); sizeSub.setTextColor(secondary);
+        sizeSub.setPadding(0, dp(2), 0, dp(8));
+        sizeCard.addView(sizeSub);
+
+        String[] names = {"작게", "기본", "크게", "아주 크게", "커스텀"};
+        TextView[] chips = new TextView[names.length];
+        int[] selectedIdx = {MiniWindow.usesCustomScale(this) ? MiniWindow.SCALES.length : 1};
+        if (!MiniWindow.usesCustomScale(this)) {
+            int curScale = MiniWindow.scale(this);
+            for (int i = 0; i < MiniWindow.SCALES.length; i++)
+                if (MiniWindow.SCALES[i] == curScale) selectedIdx[0] = i;
+        }
+        LinearLayout chipRow1 = new LinearLayout(this), chipRow2 = new LinearLayout(this);
+        chipRow1.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow2.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < names.length; i++) {
+            TextView chip = phrase(new TextView(this));
+            chip.setText(names[i]); chip.setTextSize(13); chip.setGravity(android.view.Gravity.CENTER);
+            chip.setPadding(dp(8), dp(8), dp(8), dp(8));
+            chips[i] = chip;
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i != 2 && i != 4) clp.rightMargin = dp(6);
+            (i < 3 ? chipRow1 : chipRow2).addView(chip, clp);
+        }
+        sizeCard.addView(chipRow1, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(-1, -2);
+        row2Lp.topMargin = dp(6);
+        sizeCard.addView(chipRow2, row2Lp);
+
+        SeekBar slider = new SeekBar(this);
         slider.setMin(MiniWindow.CUSTOM_MIN);
         slider.setMax(MiniWindow.CUSTOM_MAX);
         slider.setProgress(MiniWindow.customScale(this));
         slider.setContentDescription("커스텀 배율");
-        slider.setEnabled(useCustom);
-        controls.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
+        slider.setEnabled(selectedIdx[0] == MiniWindow.SCALES.length);
+        LinearLayout.LayoutParams sliderLp = new LinearLayout.LayoutParams(-1, dp(40));
+        sliderLp.topMargin = dp(6);
+        sizeCard.addView(slider, sliderLp);
 
-        FrameLayout stage = new FrameLayout(ui);
-        FrameLayout preview = new FrameLayout(ui);
+        dialogDivider(sizeCard);
+        FrameLayout stage = new FrameLayout(this);
+        FrameLayout preview = new FrameLayout(this);
         android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
         shape.setColor(MiniWindow.BOX_BACKGROUND);
         preview.setBackground(shape);
         preview.setClipToOutline(true);
         stage.addView(preview, new FrameLayout.LayoutParams(1, 1, android.view.Gravity.CENTER));
-        android.view.View sample = new android.view.View(ui);
+        android.view.View sample = new android.view.View(this);
         sample.setBackgroundColor(fieldColor);
         preview.addView(sample, new FrameLayout.LayoutParams(1, 1, android.view.Gravity.CENTER));
-        TextView dimensions = new TextView(ui);
-        dimensions.setTextSize(13);
-        dimensions.setTextColor(secondary);
+        TextView dimensions = phrase(new TextView(this));
+        dimensions.setTextSize(12); dimensions.setTextColor(secondary);
         dimensions.setGravity(android.view.Gravity.CENTER);
         int stageHeight = MiniWindow.boxHeight(MiniWindow.CUSTOM_MAX) + dp(12);
-        LinearLayout previewColumn = new LinearLayout(ui);
-        previewColumn.setOrientation(LinearLayout.VERTICAL);
-        previewColumn.addView(stage, new LinearLayout.LayoutParams(-1, stageHeight));
-        previewColumn.addView(dimensions, new LinearLayout.LayoutParams(-1, -2));
+        sizeCard.addView(stage, new LinearLayout.LayoutParams(-1, stageHeight));
+        sizeCard.addView(dimensions, new LinearLayout.LayoutParams(-1, -2));
 
         android.graphics.Rect screen = getWindowManager().getMaximumWindowMetrics().getBounds();
         float physicalDpi = getResources().getDisplayMetrics().xdpi;
@@ -2332,8 +2480,12 @@ public final class SetupActivity extends Activity {
             preview.invalidateOutline();
         };
         Runnable redraw = () -> {
-            int percent = group.getCheckedRadioButtonId() == custom.getId()
-                ? slider.getProgress() : MiniWindow.scale(this);
+            boolean isCustom = selectedIdx[0] == MiniWindow.SCALES.length;
+            int percent = isCustom ? slider.getProgress() : MiniWindow.SCALES[selectedIdx[0]];
+            for (int i = 0; i < chips.length; i++) styleDialogChip(chips[i], i == selectedIdx[0]);
+            sizeSub.setText("현재: " + names[selectedIdx[0]] + " (" + percent + "%)");
+            slider.setEnabled(isCustom);
+            slider.setAlpha(isCustom ? 1f : 0.4f);
             int width = MiniWindow.boxWidth(percent);
             int height = MiniWindow.boxHeight(percent);
             float fit = MiniWindow.contentScale(width, height, screen.width(), screen.height());
@@ -2344,42 +2496,38 @@ public final class SetupActivity extends Activity {
             dimensions.setText("미리보기  " + width + " × " + height + "px");
         };
 
-        group.setOnCheckedChangeListener((g, id) -> {
-            if (id == custom.getId()) MiniWindow.setCustomScale(this, slider.getProgress());
-            else if (id >= 1 && id <= MiniWindow.SCALES.length) MiniWindow.setScale(this, MiniWindow.SCALES[id - 1]);
-            slider.setEnabled(id == custom.getId());
-            redraw.run();
-        });
+        for (int i = 0; i < chips.length; i++) {
+            int idx = i;
+            chips[i].setOnClickListener(v -> {
+                selectedIdx[0] = idx;
+                if (idx == MiniWindow.SCALES.length) MiniWindow.setCustomScale(this, slider.getProgress());
+                else MiniWindow.setScale(this, MiniWindow.SCALES[idx]);
+                redraw.run();
+            });
+        }
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean dragging;
-
             @Override public void onProgressChanged(SeekBar bar, int percent, boolean fromUser) {
                 if (!fromUser) return;
-                custom.setText(miniScaleLabel("커스텀", percent));
                 if (!dragging) MiniWindow.setCustomScale(SetupActivity.this, percent);
                 redraw.run();
             }
-
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
-
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 dragging = false;
-                if (group.getCheckedRadioButtonId() == custom.getId())
+                if (selectedIdx[0] == MiniWindow.SCALES.length)
                     MiniWindow.setCustomScale(SetupActivity.this, bar.getProgress());
             }
         });
         radiusSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean dragging;
-
             @Override public void onProgressChanged(SeekBar bar, int hundredths, boolean fromUser) {
                 if (!fromUser) return;
                 radiusCm[0] = hundredths / 100f;
                 if (!dragging) MiniWindow.setCornerCm(SetupActivity.this, radiusCm[0]);
                 redrawRounding.run();
             }
-
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
-
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 dragging = false;
                 MiniWindow.setCornerCm(SetupActivity.this, radiusCm[0]);
@@ -2390,79 +2538,78 @@ public final class SetupActivity extends Activity {
             roundControls.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);
             redrawRounding.run();
         });
-
-        LinearLayout sizeBody = new LinearLayout(ui);
-        sizeBody.setOrientation(LinearLayout.VERTICAL);
-        sizeBody.addView(controls, new LinearLayout.LayoutParams(-1, -2));
-        sizeBody.addView(previewColumn, new LinearLayout.LayoutParams(-1, -2));
-        int previewWidth = MiniWindow.boxWidth(MiniWindow.CUSTOM_MAX) + dp(12);
-        sizeBody.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            boolean sideBySide = r - l >= previewWidth + dp(150);
-            int orientation = sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
-            if (sizeBody.getOrientation() == orientation) return;
-            sizeBody.setOrientation(orientation);
-            controls.setLayoutParams(sideBySide ? new LinearLayout.LayoutParams(0, -2, 1f)
-                : new LinearLayout.LayoutParams(-1, -2));
-            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(sideBySide ? previewWidth : -1, -2);
-            placement.gravity = android.view.Gravity.CENTER_VERTICAL;
-            previewColumn.setLayoutParams(placement);
-        });
-        panel.addView(sizeBody);
         redraw.run();
-        ScrollView scroll = new ScrollView(ui);
-        scroll.addView(panel);
-        builder.setView(scroll).setNegativeButton("닫기", null).show();
-    }
 
-    private CharSequence miniScaleLabel(String name, int percent) {
-        SpannableStringBuilder label = new SpannableStringBuilder(name);
-        int start = label.length();
-        label.append("  ").append(String.valueOf(percent)).append('%');
-        label.setSpan(new ForegroundColorSpan(secondary), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return label;
+        TextView closeBtn = dialogButton("닫기", false);
+        root.addView(closeBtn, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dialog = showUnifiedDialog(root, false);
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
     }
 
     /** 전역 최대 주사율 설정. */
     private void refreshRateDialog() {
-        int current = Tweaks.maxRefreshRate(this);
+        int[] current = {Tweaks.maxRefreshRate(this)};
         boolean screenMode = Tweaks.supportsScreenModeRequest();
-        CharSequence[] labels = new CharSequence[Tweaks.REFRESH_RATES.length];
-        int checked = -1;
-        for (int i = 0; i < labels.length; i++) {
-            labels[i] = refreshLabel(Tweaks.REFRESH_RATES[i], Tweaks.REFRESH_RATES[i] == current, screenMode);
-            if (Tweaks.REFRESH_RATES[i] == current) checked = i;
+        LinearLayout root = unifiedDialogRoot("전역 최대 주사율 설정", "선택한 주사율이 즉시 적용됩니다.");
+        LinearLayout card = dialogCard(root);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        TextView[] chips = new TextView[Tweaks.REFRESH_RATES.length];
+        for (int i = 0; i < Tweaks.REFRESH_RATES.length; i++) {
+            int hz = Tweaks.REFRESH_RATES[i];
+            TextView chip = phrase(new TextView(this));
+            chip.setText(hz == 0 ? "자동" : hz + "Hz");
+            chip.setTextSize(13); chip.setGravity(android.view.Gravity.CENTER);
+            chip.setPadding(dp(6), dp(9), dp(6), dp(9));
+            chips[i] = chip;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < Tweaks.REFRESH_RATES.length - 1) lp.rightMargin = dp(6);
+            row.addView(chip, lp);
         }
-        // Stays open on a choice (user request: only 닫기 closes it), so warnings follow the selection.
-        new AlertDialog.Builder(this).setTitle("전역 최대 주사율 설정")
-            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                int hz = Tweaks.REFRESH_RATES[which];
-                // The dialog's adapter is backed by labels (ArrayAdapter over Arrays.asList): rewrite, then redraw.
-                for (int i = 0; i < labels.length; i++) labels[i] = refreshLabel(Tweaks.REFRESH_RATES[i], i == which, screenMode);
-                android.widget.ListAdapter adapter = ((AlertDialog) dialog).getListView().getAdapter();
-                if (adapter instanceof android.widget.BaseAdapter) ((android.widget.BaseAdapter) adapter).notifyDataSetChanged();
-                // Blocking vendor Binder call (screen mode request): off the main thread, the toast posted back.
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView note = phrase(new TextView(this));
+        note.setTextSize(12);
+        note.setPadding(0, dp(10), 0, 0);
+        card.addView(note);
+
+        Runnable syncUi = () -> {
+            int hz = current[0];
+            for (int i = 0; i < chips.length; i++) styleDialogChip(chips[i], Tweaks.REFRESH_RATES[i] == hz);
+            if (hz == 90) {
+                note.setText("⚠ 90Hz를 지원하지 않는 앱에서 부자연스러운 움직임을 보일 수 있습니다.");
+                note.setTextColor(0xFFF59E0B);
+            } else if (hz == 144) {
+                note.setText(screenMode
+                    ? "⚠ 기기의 발열량과 배터리 소모량이 많아집니다."
+                    : "⚠ 게임 등 지원 앱에서만 144Hz로 동작하며 발열·배터리 소모가 많아집니다.");
+                note.setTextColor(0xFFF59E0B);
+            } else {
+                note.setText("현재 선택: " + (hz == 0 ? "자동" : hz + "Hz"));
+                note.setTextColor(secondary);
+            }
+        };
+        for (int i = 0; i < chips.length; i++) {
+            int hz = Tweaks.REFRESH_RATES[i];
+            chips[i].setOnClickListener(v -> {
+                current[0] = hz;
+                syncUi.run();
                 Context app = getApplicationContext();
                 new Thread(() -> {
                     Tweaks.RefreshChange result = Tweaks.setMaxRefreshRate(app, hz);
                     runOnUiThread(() -> refreshRateResult(result, hz, screenMode));
                 }, "PadRefreshRate").start();
-            })
-            .setNegativeButton("닫기", null).show();
-    }
-
-    /** The selected 90Hz/144Hz option carries its warning on the same line. */
-    private CharSequence refreshLabel(int hz, boolean chosen, boolean screenMode) {
-        SpannableStringBuilder label = new SpannableStringBuilder(hz == 0 ? "자동" : hz + "Hz" + (hz == 144 && !screenMode ? " (게임 등 지원 앱에서만 144Hz)" : ""));
-        if ((hz == 90 || hz == 144) && chosen) {
-            int start = label.length();
-            label.append(hz == 90
-                ? "  ⚠︎ 90hz를 지원하지 않는 앱에서 부자연스러운 움직임을 보일 수 있습니다."
-                : "  ⚠︎ 기기의 발열량과 배터리 소모량이 많아집니다");
-            label.setSpan(new AbsoluteSizeSpan(13, true), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            label.setSpan(new ForegroundColorSpan(secondary), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            label.setSpan(new ForegroundColorSpan(0xFFF59E0B), start + 2, start + 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            });
         }
-        return label;
+        syncUi.run();
+
+        TextView closeBtn = dialogButton("닫기", false);
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(-1, -2);
+        closeLp.topMargin = dp(12);
+        root.addView(closeBtn, closeLp);
+        // Stays open on a choice (user request: only 닫기 closes it), so warnings follow the selection.
+        AlertDialog dialog = showUnifiedDialog(root, false);
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
     }
 
     private void refreshRateResult(Tweaks.RefreshChange result, int hz, boolean screenMode) {
@@ -2725,20 +2872,43 @@ public final class SetupActivity extends Activity {
     }
 
     private void renameDevice() {
+        LinearLayout root = unifiedDialogRoot("기기 이름 변경", "온라인 인증 없이 기기·블루투스·핫스팟 이름을 바꿉니다.");
+        LinearLayout card = dialogCard(root);
         EditText input = new EditText(this);
         input.setSingleLine(true);
+        input.setTextSize(16);
+        input.setTextColor(primary);
         input.setText(Tweaks.deviceName(this));
         input.setSelection(input.getText().length());
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(64)});
-        LinearLayout box = new LinearLayout(this);
-        box.setPadding(dp(24), dp(8), dp(24), 0);
-        box.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        showPhrased(new AlertDialog.Builder(this).setTitle("기기 이름 변경").setView(box)
-            .setPositiveButton("변경", (dialog, which) -> Toast.makeText(this,
+        input.setBackground(roundBox(dialogChipColor(), 12));
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancelBtn = dialogButton("취소", false);
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cancelLp.rightMargin = dp(8);
+        actions.addView(cancelBtn, cancelLp);
+        TextView saveBtn = dialogButton("변경", true);
+        actions.addView(saveBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
+        actLp.topMargin = dp(12);
+        root.addView(actions, actLp);
+
+        AlertDialog dialog = showUnifiedDialog(root, true);
+        Runnable apply = () -> {
+            Toast.makeText(this,
                 Tweaks.setDeviceName(this, input.getText().toString()) ? "기기 이름을 바꿨습니다."
                     : "기기 이름을 바꾸지 못했습니다.\n이름이 비어 있지 않은지,\n보안 설정 쓰기 권한이 있는지 확인해주세요.",
-                Toast.LENGTH_LONG).show())
-            .setNegativeButton("취소", null));
+                Toast.LENGTH_LONG).show();
+            dialog.dismiss();
+        };
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        saveBtn.setOnClickListener(v -> apply.run());
+        input.setOnEditorActionListener((v, action, event) -> { apply.run(); return true; });
+        input.requestFocus();
     }
 
     private void openTuner() {
@@ -3463,17 +3633,21 @@ public final class SetupActivity extends Activity {
      * value from 0 to 10x (user request: the number itself is the input, like the touch-area values).
      */
     private void animationScaleDialog() {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("애니메이션 배율");
-        android.content.Context ui = builder.getContext();
-        LinearLayout panel = new LinearLayout(ui);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(24), dp(8), dp(24), 0);
-        TextView value = new TextView(ui);
-        value.setTextSize(28); value.setTypeface(null, android.graphics.Typeface.BOLD);
+        LinearLayout root = unifiedDialogRoot("애니메이션 배율", "0.01 단위로 조절합니다. 숫자를 누르면 직접 입력할 수 있습니다.");
+        LinearLayout card = dialogCard(root);
+        TextView value = phrase(new TextView(this));
+        value.setTextSize(26); value.setTypeface(null, android.graphics.Typeface.BOLD);
+        value.setTextColor(dialogAccentColor());
         value.setGravity(android.view.Gravity.CENTER);
+        value.setPadding(dp(16), dp(8), dp(16), dp(8));
+        value.setBackground(roundBox(dialogChipColor(), 14));
         value.setContentDescription("애니메이션 배율 직접 입력");
-        panel.addView(value);
-        SeekBar bar = new SeekBar(ui);
+        LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        card.addView(value, valLp);
+
+        SeekBar bar = new SeekBar(this);
         bar.setMax(ANIMATION_STEPS);
         float[] shown = {Tweaks.animationScale(this)};
         Runnable refresh = () -> {
@@ -3496,24 +3670,39 @@ public final class SetupActivity extends Activity {
             applyAnimationScale(scale);
         }));
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barParams.topMargin = dp(8); barParams.bottomMargin = dp(12);
-        panel.addView(bar, barParams);
-        block(panel, "0.01 단위로 조절합니다.\n"
-            + "숫자를 누르면 0.00~10.00 사이로 직접 입력할 수 있습니다.\n"
-            + "창·전환 애니메이션과 애니메이터 길이를 함께 바꿉니다.\n"
-            + "작을수록 빠릅니다. 기본값은 1x입니다.", false);
-        AlertDialog dialog = builder.setView(panel).setNegativeButton("닫기", null)
-            .setNeutralButton("기본값 (1x)", null).create();
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+        barParams.topMargin = dp(12); barParams.bottomMargin = dp(8);
+        card.addView(bar, barParams);
+
+        TextView desc = phrase(new TextView(this));
+        desc.setText("창·전환 애니메이션과 애니메이터 길이를 함께 바꿉니다.\n작을수록 빠릅니다. 기본값은 1x입니다.");
+        desc.setTextSize(12); desc.setTextColor(secondary);
+        card.addView(desc);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        TextView resetBtn = dialogButton("기본값 (1x)", false);
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        resetLp.rightMargin = dp(8);
+        actions.addView(resetBtn, resetLp);
+        TextView closeBtn = dialogButton("닫기", true);
+        actions.addView(closeBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
+        actLp.topMargin = dp(12);
+        root.addView(actions, actLp);
+
+        AlertDialog dialog = showUnifiedDialog(root, false);
+        resetBtn.setOnClickListener(v -> {
             shown[0] = 1f;
             refresh.run();
             applyAnimationScale(1f);
-        }));
-        dialog.show();
+        });
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
     }
 
     /** Number entry for the animation scale: 0.00 to 10.00, parsed and range-checked by TouchArea.typedScale. */
     private void typeAnimationScale(float current, java.util.function.Consumer<Float> done) {
+        LinearLayout root = unifiedDialogRoot("애니메이션 배율 입력", "0.00~10.00 사이의 숫자를 입력하세요.");
+        LinearLayout card = dialogCard(root);
         EditText input = new EditText(this);
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         android.text.method.DigitsKeyListener digits = android.text.method.DigitsKeyListener.getInstance(java.util.Locale.ROOT, false, true);
@@ -3523,25 +3712,27 @@ public final class SetupActivity extends Activity {
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         input.setSingleLine(true); input.setSaveEnabled(false);
+        input.setTextSize(16); input.setTextColor(primary);
         input.setText(String.format(java.util.Locale.ROOT, "%.2f", current));
         input.setSelectAllOnFocus(true);
         input.setHint("0.00 ~ 10.00");
-        // No underline (user request): a soft rounded box instead.
-        android.graphics.drawable.GradientDrawable box = new android.graphics.drawable.GradientDrawable();
-        box.setColor(fieldColor); box.setCornerRadius(dp(12));
-        input.setBackground(box);
+        input.setBackground(roundBox(dialogChipColor(), 12));
         input.setPadding(dp(14), dp(12), dp(14), dp(12));
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(24), dp(8), dp(24), 0);
-        TextView help = phrase(new TextView(this));
-        help.setText("0.00~10.00 사이의 숫자를 입력하세요.");
-        panel.addView(help);
-        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        inputParams.topMargin = dp(10);
-        panel.addView(input, inputParams);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("애니메이션 배율 입력").setView(panel)
-            .setPositiveButton("적용", null).setNegativeButton("취소", null).create();
+        card.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cancelBtn = dialogButton("취소", false);
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cancelLp.rightMargin = dp(8);
+        actions.addView(cancelBtn, cancelLp);
+        TextView applyBtn = dialogButton("적용", true);
+        actions.addView(applyBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
+        actLp.topMargin = dp(12);
+        root.addView(actions, actLp);
+
+        AlertDialog dialog = showUnifiedDialog(root, true);
         Runnable apply = () -> {
             Integer hundredths = TouchArea.typedScale(input.getText().toString());
             if (hundredths == null) {
@@ -3551,10 +3742,9 @@ public final class SetupActivity extends Activity {
             done.accept(hundredths / 100f);
             dialog.dismiss();
         };
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> apply.run()));
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        applyBtn.setOnClickListener(v -> apply.run());
         input.setOnEditorActionListener((v, action, event) -> { apply.run(); return true; });
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        dialog.show();
         input.requestFocus();
     }
 
@@ -3591,11 +3781,12 @@ public final class SetupActivity extends Activity {
         KeepAwakeService.stop(this);
         preferences.edit().putBoolean(BarService.POWER, false).putBoolean(BarService.POWER_DOUBLE, false)
             .putBoolean(BootRecovery.OPTION, false).remove(BootRecovery.TEMP_OPTION)
-            .remove(BarService.ROTATION_FORCE).remove(BarService.ROTATION_APPS).apply();
+            .remove(BarService.ROTATION_FORCE).remove(BarService.ROTATION_APPS).remove(BarService.ROTATION_180).apply();
         BootRecovery.stop(this);
         BarService.stop(this); // bar gesture, home and screen-recognition keys (its own toast on failure)
         Alerts.logRestored(this);
-        boolean restored = BarService.restoreRotation(this) & PowerButton.restore(this) & BarGesture.restore(this);
+        boolean restored = BarService.releaseRot180Hold(this) & BarService.restoreRotation(this)
+            & Tweaks.resetCutout(this) & PowerButton.restore(this) & BarGesture.restore(this);
         refresh();
         if (!restored) {
             Toast.makeText(this, "시스템 설정을 모두 되돌리지 못했습니다.\n권한을 확인한 뒤 다시 시도해주세요.", Toast.LENGTH_LONG).show();
@@ -3652,7 +3843,7 @@ public final class SetupActivity extends Activity {
         for (String key : new String[]{BarService.MODE, BarService.POWER, BarService.POWER_LOCKED, BarService.POWER_DOUBLE,
                 BarService.POWER_DOUBLE_TARGET, BarService.POWER_DOUBLE_LABEL, BarService.TOUCH_APPS_ON, BarService.TOUCH_APPS,
                 BarService.POWER_TARGET, BarService.POWER_TARGET_LABEL, BarService.BRIDGE_DOUBLE, BarService.BRIDGE_TARGET, BarService.BRIDGE_TARGET_LABEL,
-                BarService.TOUCH_BAR_LOG, BarService.TOUCH_TAP_REPLAY, BarService.ROTATION_FORCE, BarService.ROTATION_APPS, BootRecovery.OPTION, BootRecovery.TEMP_OPTION, MainActivity.TARGET_COMPONENT, MainActivity.TARGET_LABEL,
+                BarService.TOUCH_BAR_LOG, BarService.TOUCH_TAP_REPLAY, BarService.ROTATION_FORCE, BarService.ROTATION_APPS, BarService.ROTATION_180, BootRecovery.OPTION, BootRecovery.TEMP_OPTION, MainActivity.TARGET_COMPONENT, MainActivity.TARGET_LABEL,
                 DrawerActivity.ACTION, TouchArea.HOLD_KEY, TouchArea.SETTLE_KEY, Alerts.ISLAND, Alerts.LOG, Alerts.UPDATE, Alerts.ACCESSIBILITY,
                 UPDATE_AUTO, UPDATE_BETA, COMPACT, PROTECTION_MENU, ADVANCED_MENU, DEVELOPER_MENU, MiniWindow.OPTION, MiniWindow.ROUND, MiniWindow.SCALE,
                 MiniWindow.ROUND_CM, MiniWindow.CUSTOM_SCALE, TouchAppsActivity.SHOW_SYSTEM,
@@ -3661,6 +3852,8 @@ public final class SetupActivity extends Activity {
         for (boolean landscape : new boolean[]{false, true})
             for (String field : TouchArea.FIELDS) edit.remove(TouchArea.key(landscape, field));
         edit.apply();
+        BarService.releaseRot180Hold(this);
+        Tweaks.resetCutout(this);
         BootRecovery.stop(this);
         Tweaks.resetDefaults(this);
         getPackageManager().setComponentEnabledSetting(new ComponentName(this, MainActivity.DRAWER),
@@ -4477,6 +4670,7 @@ public final class SetupActivity extends Activity {
         BootRecovery.resume(this);
         Alerts.scheduleAccessibilityCheck(this, false);
         Alerts.checkAccessibilitySoon(this);
+        Alerts.scheduleUpdateCheck(this);
         checkBridgeInstallResult();
         if (shizukuRefresh != null) shizukuRefresh.run(); // back from Shizuku or Settings with the guide open
         syncBridgeFlag();
@@ -4487,6 +4681,8 @@ public final class SetupActivity extends Activity {
             powerSwitch.setChecked(BarService.power(this));
             overlaySwitch.setChecked(BarService.overlayMode(this));
             miniSwitch.setChecked(MiniWindow.on(this));
+            rot180Switch.setChecked(BarService.rotation180(this));
+            cutoutSwitch.setChecked(Tweaks.cutoutActive(this));
             miniSettingsRow.setVisibility(MiniWindow.on(this) ? android.view.View.VISIBLE : android.view.View.GONE);
             if (installerAdsSwitch != null && installerAdsSwitch.isEnabled()) // changed from a computer meanwhile
                 installerAdsSwitch.setChecked(Tweaks.packageFrozen(this, Tweaks.INSTALLER_PAGE));

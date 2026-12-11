@@ -1,8 +1,8 @@
 {
     "Schema":  1,
     "Package":  "dev.padhelper.fastcts",
-    "Version":  "0.6.0-beta",
-    "VersionCode":  43,
-    "FileName":  "Circle-to-Search-Trigger-0.6.0-beta.apk",
-    "SHA256":  "0852515be2fecbf35b0e24e41f043f28850b5b219e95e7c2c4ffd85284a43ad0"
+    "Version":  "0.6.0-beta2",
+    "VersionCode":  44,
+    "FileName":  "Circle-to-Search-Trigger-0.6.0-beta2.apk",
+    "SHA256":  "8d6dd2d03647e7d34aeff94358d1de474faf2400c6074e7705cedf8d6360fbe0"
 }

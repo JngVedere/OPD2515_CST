@@ -30,6 +30,7 @@ final class HiddenOptions {
     }
 
     record Outcome(boolean ok, String message) {}
+    record BackedUpSetting(String id, Table table, String key, String original) {}
 
     private static final String BACKUP_PREFS = "hidden_opts_orig";
     private static final String NULL_SENTINEL = "\u0000NULL";
@@ -137,18 +138,17 @@ final class HiddenOptions {
         return count;
     }
 
-    private static void backupOnce(Context context, Table table, String key) {
+    /** Writes a settings key, backing up its original value only when the write succeeds. Run on a background thread. */
+    static Outcome write(Context context, Table table, String key, String value) {
         SharedPreferences prefs = context.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
         String id = table.cli + ":" + key;
-        if (prefs.contains(id)) return;
-        String original = read(context, table, key);
-        prefs.edit().putString(id, original == null ? NULL_SENTINEL : original).apply();
-    }
-
-    /** Writes a settings key, backing up its original value first. Run on a background thread. */
-    static Outcome write(Context context, Table table, String key, String value) {
-        backupOnce(context, table, key);
-        return writeRaw(context, table, key, value);
+        boolean needBackup = !prefs.contains(id);
+        String original = needBackup ? read(context, table, key) : null;
+        Outcome out = writeRaw(context, table, key, value);
+        if (out.ok && needBackup) {
+            prefs.edit().putString(id, original == null ? NULL_SENTINEL : original).apply();
+        }
+        return out;
     }
 
     private static Outcome writeRaw(Context context, Table table, String key, String value) {
@@ -168,8 +168,20 @@ final class HiddenOptions {
             return new Outcome(false, need);
         }
         try {
-            if (value == null) ShizukuSetup.runTimed(CMD_TIMEOUT_MS, "settings", "delete", table.cli, key);
-            else ShizukuSetup.runTimed(CMD_TIMEOUT_MS, "settings", "put", table.cli, key, value);
+            if (value == null) {
+                ShizukuSetup.runTimed(CMD_TIMEOUT_MS, "settings", "delete", table.cli, key);
+            } else {
+                try {
+                    ShizukuSetup.runTimed(CMD_TIMEOUT_MS, "settings", "put", table.cli, key, value);
+                } catch (IOException first) {
+                    // Android SettingsState counts value + defaultSystemSet default against com.android.shell's 20KB quota;
+                    // clearing the row drops the duplicated default so a 16KB whitelist fits within quota.
+                    if (first instanceof ShizukuSetup.TimedCommandUnavailable
+                            || table != Table.SYSTEM || value.length() < 8000 || value.length() > 19000) throw first;
+                    ShizukuSetup.runTimed(CMD_TIMEOUT_MS, "settings", "delete", table.cli, key);
+                    ShizukuSetup.runTimed(CMD_TIMEOUT_MS, "settings", "put", table.cli, key, value);
+                }
+            }
             return new Outcome(true, value == null ? "초기화됨 (" + key + ")" : "적용됨 (" + key + "=" + value + ")");
         } catch (IOException failure) {
             return new Outcome(false, failure.getMessage());
@@ -210,6 +222,31 @@ final class HiddenOptions {
     static void rememberShellState(Context context, String key, String value) {
         context.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE)
             .edit().putString("shell:" + key, value).apply();
+    }
+
+    static List<BackedUpSetting> backedUpSettings(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
+        List<BackedUpSetting> list = new ArrayList<>();
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String id = entry.getKey();
+            if (id.startsWith("shell:")) continue;
+            int colon = id.indexOf(':');
+            if (colon <= 0) continue;
+            Table table = parseTable(id.substring(0, colon));
+            if (table == null) continue;
+            String raw = entry.getValue() instanceof String s ? s : NULL_SENTINEL;
+            list.add(new BackedUpSetting(id, table, id.substring(colon + 1), NULL_SENTINEL.equals(raw) ? null : raw));
+        }
+        return list;
+    }
+
+    private static Table parseTable(String name) {
+        return switch (name) {
+            case "secure" -> Table.SECURE;
+            case "global" -> Table.GLOBAL;
+            case "system" -> Table.SYSTEM;
+            default -> null;
+        };
     }
 
     private static String safeQuery(String... command) {
@@ -299,54 +336,27 @@ final class HiddenOptions {
         return found;
     }
 
-    /** Restores every backed-up setting and resets wm/display/overlay overrides if Shizuku is granted. */
-    static Outcome restoreAll(Context context) {
+    /** Restores only the user-selected backed-up settings. */
+    static Outcome restoreSelected(Context context, Set<String> settingIds) {
         SharedPreferences prefs = context.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE);
-        Map<String, ?> saved = prefs.getAll();
         int ok = 0, fail = 0;
         SharedPreferences.Editor editor = prefs.edit();
-        for (Map.Entry<String, ?> entry : saved.entrySet()) {
-            String id = entry.getKey();
-            int colon = id.indexOf(':');
-            if (colon <= 0) continue;
-            Table table = switch (id.substring(0, colon)) {
-                case "secure" -> Table.SECURE;
-                case "global" -> Table.GLOBAL;
-                case "system" -> Table.SYSTEM;
-                default -> null;
-            };
-            if (table == null) continue;
-            String key = id.substring(colon + 1);
-            String raw = entry.getValue() instanceof String s ? s : NULL_SENTINEL;
-            String value = NULL_SENTINEL.equals(raw) ? null : raw;
-            if (writeRaw(context, table, key, value).ok) {
-                editor.remove(id);
-                ok++;
-            } else {
-                fail++;
+        if (settingIds != null && !settingIds.isEmpty()) {
+            for (BackedUpSetting item : backedUpSettings(context)) {
+                if (!settingIds.contains(item.id())) continue;
+                String current = read(context, item.table(), item.key());
+                if (java.util.Objects.equals(current, item.original())
+                        || writeRaw(context, item.table(), item.key(), item.original()).ok) {
+                    editor.remove(item.id());
+                    ok++;
+                } else {
+                    fail++;
+                }
             }
         }
         editor.apply();
-
-        int cmdReset = 0;
-        if (ShizukuSetup.granted()) {
-            List<String[]> resets = Arrays.asList(
-                new String[]{"wm", "reset-letterbox-style"},
-                new String[]{"wm", "set-ignore-orientation-request", "-d", "0", "reset"},
-                new String[]{"wm", "disable-blur", "false"},
-                new String[]{"wm", "set-display-windowing-mode", "-d", "0", "1"},
-                new String[]{"cmd", "color_display", "set-saturation", "100"},
-                new String[]{"cmd", "display", "set-user-disabled-hdr-types"},
-                new String[]{"cmd", "overlay", "disable", "com.android.internal.systemui.navbar.transparent"}
-            );
-            for (String[] cmd : resets) {
-                try { ShizukuSetup.runTimed(CMD_TIMEOUT_MS, cmd); cmdReset++; }
-                catch (IOException ignored) { }
-            }
-            prefs.edit().remove("shell:windowing_mode").remove("shell:saturation").apply();
-        }
         if (fail > 0) return new Outcome(false, "일부 원복 실패 (성공 " + ok + ", 실패 " + fail + " — Shizuku 연결 확인)");
-        if (ok == 0 && cmdReset == 0) return new Outcome(true, "원복할 변경 기록이 없습니다.");
-        return new Outcome(true, "원복 완료 (설정 " + ok + "개" + (cmdReset > 0 ? ", 시스템 명령 " + cmdReset + "개" : "") + ")");
+        if (ok == 0) return new Outcome(true, "선택한 원복 항목이 없습니다.");
+        return new Outcome(true, "설정 " + ok + "개를 원복했습니다.");
     }
 }
